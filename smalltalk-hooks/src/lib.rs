@@ -122,7 +122,7 @@ fn build_interpreter() -> Result<Interpreter, InterpreterError> {
         path: PathBuf::from("<smalltalk resources>"),
         source: Box::new(e),
     })?;
-    Interpreter::with_boot_file(root.join("boot.yaml"), root.join("smalltalk"))
+    Interpreter::with_boot_file(root.join("boot.yaml"))
 }
 
 fn stem(name: &str) -> Option<&str> {

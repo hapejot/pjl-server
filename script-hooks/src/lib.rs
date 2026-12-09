@@ -185,6 +185,11 @@ impl ScriptHooks {
         self.inner.errors.read().unwrap().len()
     }
 
+    /// Prueft, ob fuer das Set ein Skript geladen ist.
+    pub fn has_script(&self, set: &str) -> bool {
+        self.inner.scripts.read().unwrap().contains_key(set)
+    }
+
     /// Prueft, ob eine Aktion im Set-Skript vorhanden ist.
     pub fn has_action(&self, set: &str, name: &str) -> bool {
         self.inner

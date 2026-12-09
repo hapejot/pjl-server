@@ -25,3 +25,4 @@ video-store.zip
 *.pyc
 fiori-server/testdata
 data.sqlite
+workbench

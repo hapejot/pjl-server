@@ -6,6 +6,7 @@ use data_store::{DataRecord, EntityKey, StoreError};
 use odata::query::ODataQuery;
 use serde_json::{Value, json};
 use smalltalk_hooks::{SmalltalkError, SmalltalkHooks};
+use tracing::trace;
 
 use crate::extension::{ActionError, ActionHandler, BoundAction, Extension, HeaderButton};
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
@@ -32,7 +33,12 @@ fn script_err(error: SmalltalkError) -> HookError {
 
 fn smalltalk_user_message(message: &str) -> String {
     if let Some((_, detail)) = message.split_once("Smalltalk error: ") {
-        return detail.split('\n').next().unwrap_or(detail).trim().to_string();
+        return detail
+            .split('\n')
+            .next()
+            .unwrap_or(detail)
+            .trim()
+            .to_string();
     }
     if let Some((detail, _)) = message.split_once("\nSmalltalk stack") {
         return detail
@@ -68,7 +74,9 @@ impl Hook for SmalltalkHook {
         op: Operation,
         value: &mut Value,
     ) -> Result<(), HookError> {
-        self.0.before(set_name, op_name(op), value).map_err(script_err)
+        self.0
+            .before(set_name, op_name(op), value)
+            .map_err(script_err)
     }
 
     async fn before_with_current(
@@ -167,7 +175,13 @@ impl Hook for SmalltalkHook {
         value: &mut Value,
     ) -> Result<(), HookError> {
         self.0
-            .after_read(set_name, "property", Some(key_value(key)), Some(property), value)
+            .after_read(
+                set_name,
+                "property",
+                Some(key_value(key)),
+                Some(property),
+                value,
+            )
             .map_err(script_err)
     }
 }
@@ -194,7 +208,9 @@ impl SmalltalkExtension {
             for action in entity.actions() {
                 let mut chars = action.name.chars();
                 anyhow::ensure!(
-                    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    chars
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_'),
                     "{}: ungueltiger Aktionsname '{}'",
                     entity.name(),
@@ -213,6 +229,10 @@ impl SmalltalkExtension {
                     action.name
                 );
                 let set = entity.setname();
+                // Sets ohne Smalltalk-Skript bedient ggf. eine andere Skriptsprache.
+                if !self.hooks.has_script(&set) {
+                    continue;
+                }
                 anyhow::ensure!(
                     self.hooks.has_action(&set, &action.name),
                     "{set}: Methode action_{} fehlt",
@@ -234,6 +254,7 @@ impl SmalltalkExtension {
                 });
             }
         }
+        trace!("with actions returned okay");
         Ok(self)
     }
 }
@@ -267,29 +288,22 @@ impl ActionHandler for SmalltalkAction {
                 Err(error) => return Err(error.into()),
             }
         }
-        let record = state.store.read_entity(&self.set, key, &ODataQuery::new()).await?;
-        let record = serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
+        let record = state
+            .store
+            .read_entity(&self.set, key, &ODataQuery::new())
+            .await?;
+        let record =
+            serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
         let patch = self
             .hooks
             .action(&self.set, &self.name, record)
             .map_err(|error| ActionError::Failed(error.to_string()))?;
-        let fields = patch
-            .as_object()
-            .ok_or_else(|| ActionError::Failed("Patch muss ein Objekt sein".into()))?;
-        for field in fields.keys() {
-            let writable = match entity.field_by_name(field) {
-                Some(spec::FieldSpec::Atom { computed, immutable, .. }) => !computed && !immutable,
-                Some(spec::FieldSpec::Measure { .. }) => true,
-                _ => false,
-            };
-            if !writable || entity.primary_key_name() == field {
-                return Err(ActionError::Failed(format!(
-                    "Feld '{field}' kann durch eine Aktion nicht geaendert werden"
-                )));
-            }
-        }
+        let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
         state.store.patch_entity(&self.set, key, &patch).await?;
-        let updated = state.store.read_entity(&self.set, key, &ODataQuery::new()).await?;
+        let updated = state
+            .store
+            .read_entity(&self.set, key, &ODataQuery::new())
+            .await?;
         serde_json::to_value(updated).map_err(|error| ActionError::Failed(error.to_string()))
     }
 }
@@ -315,16 +329,12 @@ mod tests {
     #[test]
     fn smalltalk_error_text_is_user_friendly() {
         let raw = "AccountSet.beforeDraftPrepare:: Runtime: Smalltalk error: Stadt ist nicht Hannover\nSmalltalk stack (innermost first):\n  at False>>ifFalse:";
-        assert_eq!(
-            smalltalk_user_message(raw),
-            "Stadt ist nicht Hannover"
-        );
+        assert_eq!(smalltalk_user_message(raw), "Stadt ist nicht Hannover");
     }
 
     #[test]
     fn hook_error_does_not_prefix_audit() {
-        let error: StoreError =
-            HookError::Hook("Stadt ist nicht Hannover".to_string()).into();
+        let error: StoreError = HookError::Hook("Stadt ist nicht Hannover".to_string()).into();
         assert_eq!(error.to_string(), "Conflict: Stadt ist nicht Hannover");
     }
 }

@@ -544,28 +544,28 @@ async fn reload(State(state): State<AppState>) -> impl IntoResponse {
     }))
 }
 
+fn parse_filter_option(raw: &str) -> Result<Expr, ODataError> {
+    Expr::parse(raw).map_err(|e| ODataError::bad_request(format!("Invalid $filter '{raw}': {e}")))
+}
+
+fn parse_u32_option(name: &str, raw: &str) -> Result<u32, ODataError> {
+    raw.parse::<u32>()
+        .map_err(|e| ODataError::bad_request(format!("Invalid {name} '{raw}': {e}")))
+}
+
 fn build_query(params: &HashMap<String, String>) -> Result<ODataQuery, ODataError> {
-    let filter = match params.get("$filter") {
-        Some(raw) => Some(
-            Expr::parse(raw)
-                .map_err(|e| ODataError::bad_request(format!("Invalid $filter '{raw}': {e}")))?,
-        ),
-        None => None,
-    };
-    let top = match params.get("$top") {
-        Some(raw) => Some(
-            raw.parse::<u32>()
-                .map_err(|e| ODataError::bad_request(format!("Invalid $top '{raw}': {e}")))?,
-        ),
-        None => None,
-    };
-    let skip = match params.get("$skip") {
-        Some(raw) => Some(
-            raw.parse::<u32>()
-                .map_err(|e| ODataError::bad_request(format!("Invalid $skip '{raw}': {e}")))?,
-        ),
-        None => None,
-    };
+    let filter = params
+        .get("$filter")
+        .map(|raw| parse_filter_option(raw))
+        .transpose()?;
+    let top = params
+        .get("$top")
+        .map(|raw| parse_u32_option("$top", raw))
+        .transpose()?;
+    let skip = params
+        .get("$skip")
+        .map(|raw| parse_u32_option("$skip", raw))
+        .transpose()?;
     let orderby = match params.get("$orderby") {
         Some(raw) => parse_orderby(raw)?,
         None => vec![],
@@ -648,10 +648,10 @@ fn parse_nested_query(raw: &str) -> Result<ODataQuery, ODataError> {
             continue;
         };
         match name.trim() {
-            "$filter" => query.filter = Some(Expr::parse(value.trim()).unwrap()),
+            "$filter" => query.filter = Some(parse_filter_option(value.trim())?),
             "$orderby" => query.orderby = parse_orderby(value.trim())?,
-            "$top" => query.top = Some(value.trim().parse().unwrap()),
-            "$skip" => query.skip = Some(value.trim().parse().unwrap()),
+            "$top" => query.top = Some(parse_u32_option("$top", value.trim())?),
+            "$skip" => query.skip = Some(parse_u32_option("$skip", value.trim())?),
             "$select" => query.select = split_top_level(value.trim(), ','),
             "$expand" => query.expand = parse_expand_items(value.trim())?,
             "$count" => query.count = value.trim().parse().unwrap_or(true),

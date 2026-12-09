@@ -12,6 +12,7 @@ serde = "1"
 serde_json = "1"
 st = { git = "https://github.com/hapejot/pjl-st.git", rev = "b2cfb50c092f7ea3c748cb504061220ad6fef0d1" }
 thiserror = "2"
+tracing = "0.1.44"
 
 [dev-dependencies]
 tempfile = "3"

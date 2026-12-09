@@ -686,3 +686,14 @@ fn expand_option_orderby_is_parsed() {
         SortDirection::Desc
     );
 }
+
+#[test]
+fn invalid_nested_expand_options_are_bad_requests() {
+    for raw in [
+        "_Entities($top=abc)",
+        "_Entities($skip=-1)",
+        "_Entities($filter=eq eq)",
+    ] {
+        assert!(parse_expand_items(raw).is_err(), "{raw}");
+    }
+}

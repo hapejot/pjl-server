@@ -110,13 +110,8 @@ pub async fn run_with(
             }
             extensions.push(Arc::new(script_extension));
         }
-    } else if base
-        .entities()
-        .iter()
-        .any(|entity| !entity.actions().is_empty())
-    {
-        anyhow::bail!("DDIC-Aktionen erfordern ein Skriptverzeichnis");
     }
+    crate::extension::ensure_actions_bound(&base, &extensions)?;
 
     // Generische UI-Erweiterung aus den `ui`-Bloecken der ddic.json (Formate, ausgeblendete
     // Felder, App-Assets). Wird nach den Skripten eingetragen, damit sie nicht ueberschrieben werden.
@@ -302,7 +297,7 @@ pub async fn seed_value_lists(
         let wanted: HashSet<data_store::key::KeyValue> = list
             .values()
             .iter()
-            .map(|v| entry_key(list, v.code()))
+            .map(|v| value_entry_key(list, v.code()))
             .collect();
         // Alle Saetze je ID (aktiv und Entwurf).
         let mut by_id: HashMap<data_store::key::KeyValue, Vec<_>> = HashMap::new();
@@ -321,7 +316,7 @@ pub async fn seed_value_lists(
             }
         }
         for v in list.values() {
-            let id = entry_key(list, v.code());
+            let id = value_entry_key(list, v.code());
             let rows = by_id.get(&id).map(Vec::as_slice).unwrap_or(&[]);
             let active = rows.iter().find(|r| r.is_active_entity());
             let wanted_data =
@@ -370,7 +365,7 @@ pub async fn seed_value_lists(
 }
 
 /// Schluessel eines Festwerts: der Code bei Code-Listen, sonst die stabile UUID.
-fn entry_key(list: &spec::ValueList, code: &str) -> data_store::key::KeyValue {
+pub(crate) fn value_entry_key(list: &spec::ValueList, code: &str) -> data_store::key::KeyValue {
     if list.code_key() {
         data_store::key::KeyValue::Text(code.to_string())
     } else {

@@ -97,6 +97,72 @@ pub trait Extension: Send + Sync {
 pub type Extensions = Vec<Arc<dyn Extension>>;
 
 /// Fehler einer Erweiterungs-Aktion. Wird in `srv` auf einen OData-Fehler abgebildet.
+/// Prueft den Patch einer Skript-Aktion und bildet ihn auf Store-Spalten ab.
+///
+/// Erlaubt sind Atome (ausser `computed`/`immutable`), Measures und Felder mit
+/// Festwertliste. Letztere sind im aktiven Modell Lookups mit Spalte `{feld}_ID`;
+/// das Skript setzt den Code (`status = "done"`), gespeichert wird die ID des Eintrags.
+pub fn resolve_action_patch(
+    ddic: &spec::data_dictionary::DataDictionary,
+    entity: &spec::EntitySpec,
+    patch: Value,
+) -> Result<Value, ActionError> {
+    let Value::Object(fields) = patch else {
+        return Err(ActionError::Failed("Patch muss ein Objekt sein".into()));
+    };
+    let mut resolved = serde_json::Map::new();
+    for (field, value) in fields {
+        let rejected = || {
+            ActionError::Failed(format!(
+                "Feld '{field}' kann durch eine Aktion nicht geaendert werden"
+            ))
+        };
+        if entity.primary_key_name() == field {
+            return Err(rejected());
+        }
+        match entity.field_by_name(&field) {
+            Some(spec::FieldSpec::Atom {
+                computed,
+                immutable,
+                ..
+            }) if !computed && !immutable => {
+                resolved.insert(field, value);
+            }
+            Some(spec::FieldSpec::Measure { .. }) => {
+                resolved.insert(field, value);
+            }
+            Some(spec::FieldSpec::Lookup { .. }) => {
+                let list = ddic
+                    .converted_value_fields()
+                    .iter()
+                    .find(|c| c.entity() == entity.name() && c.field() == field)
+                    .and_then(|c| {
+                        ddic.value_lists()
+                            .iter()
+                            .find(|l| l.id().eq_ignore_ascii_case(c.list_id()))
+                    })
+                    .ok_or_else(rejected)?;
+                let id = match &value {
+                    Value::Null => Value::Null,
+                    Value::String(code) if list.values().iter().any(|v| v.code() == code) => {
+                        Value::String(crate::server::value_entry_key(list, code).to_string())
+                    }
+                    _ => {
+                        let allowed: Vec<&str> = list.values().iter().map(|v| v.code()).collect();
+                        return Err(ActionError::Failed(format!(
+                            "Feld '{field}': unbekannter Wert {value} (erlaubt: {})",
+                            allowed.join(", ")
+                        )));
+                    }
+                };
+                resolved.insert(format!("{field}_ID"), id);
+            }
+            _ => return Err(rejected()),
+        }
+    }
+    Ok(Value::Object(resolved))
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ActionError {
     /// Fachlicher Fehler, z. B. "Video hat keinen Agenten".
@@ -161,6 +227,26 @@ pub fn find_action(
     bound_actions(extensions)
         .into_iter()
         .find(|a| a.set == set && a.name == name)
+}
+
+/// Prueft, dass jede im DDIC deklarierte Aktion von einer Erweiterung bedient wird.
+pub fn ensure_actions_bound(
+    ddic: &spec::data_dictionary::DataDictionary,
+    extensions: &[Arc<dyn Extension>],
+) -> anyhow::Result<()> {
+    let bound = bound_actions(extensions);
+    for entity in ddic.entities() {
+        let set = entity.setname();
+        for action in entity.actions() {
+            anyhow::ensure!(
+                bound.iter().any(|a| a.set == set && a.name == action.name),
+                "{set}: Aktion '{}' ohne Implementierung (action_{} in {set}.st oder {set}.rhai)",
+                action.name,
+                action.name
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Zusammengefuehrtes `content` der Object Page fuer `entity`, `None` ohne Beitraege.

@@ -278,6 +278,10 @@ impl ScriptExtension {
                     action.name
                 );
                 let set = entity.setname();
+                // Sets ohne Rhai-Skript bedient ggf. eine andere Skriptsprache.
+                if !self.hooks.has_script(&set) {
+                    continue;
+                }
                 anyhow::ensure!(
                     self.hooks.has_action(&set, &action.name),
                     "{set}: Funktion action_{} fehlt",
@@ -342,25 +346,7 @@ impl ActionHandler for ScriptAction {
             .hooks
             .action(&self.set, &self.name, record)
             .map_err(|e| ActionError::Failed(e.to_string()))?;
-        let fields = patch
-            .as_object()
-            .ok_or_else(|| ActionError::Failed("Patch muss ein Objekt sein".into()))?;
-        for field in fields.keys() {
-            let writable = match entity.field_by_name(field) {
-                Some(spec::FieldSpec::Atom {
-                    computed,
-                    immutable,
-                    ..
-                }) => !computed && !immutable,
-                Some(spec::FieldSpec::Measure { .. }) => true,
-                _ => false,
-            };
-            if !writable || entity.primary_key_name() == field {
-                return Err(ActionError::Failed(format!(
-                    "Feld '{field}' kann durch eine Aktion nicht geaendert werden"
-                )));
-            }
-        }
+        let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
         state.store.patch_entity(&self.set, key, &patch).await?;
         let updated = state
             .store

@@ -4,9 +4,10 @@ use std::{
     sync::{Arc, OnceLock, RwLock},
 };
 
-use include_dir::{include_dir, Dir};
+use include_dir::{Dir, include_dir};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use st::{Interpreter, InterpreterError, memory::Value};
+use tracing::*;
 
 static RESOURCES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources");
 
@@ -107,10 +108,7 @@ fn resource_root() -> std::io::Result<&'static Path> {
     if let Some(path) = RESOURCE_ROOT.get() {
         return Ok(path);
     }
-    let path = std::env::temp_dir().join(format!(
-        "pjl-server-smalltalk-{}",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("pjl-server-smalltalk-{}", std::process::id()));
     if !path.exists() {
         std::fs::create_dir_all(&path)?;
     }
@@ -155,19 +153,26 @@ impl SmalltalkHooks {
         inner.reload()?;
         let watcher_inner = inner.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
-        let mut watcher = notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
-            if let Ok(event) = result {
-                if script_change(&event.kind)
-                    && event.paths.iter().any(|path| path.extension().is_some_and(|ext| ext == "st"))
-                {
-                    let _ = tx.send(());
+        let mut watcher =
+            notify::recommended_watcher(move |result: notify::Result<notify::Event>| {
+                if let Ok(event) = result {
+                    if script_change(&event.kind)
+                        && event
+                            .paths
+                            .iter()
+                            .any(|path| path.extension().is_some_and(|ext| ext == "st"))
+                    {
+                        let _ = tx.send(());
+                    }
                 }
-            }
-        })?;
+            })?;
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;
         std::thread::spawn(move || {
             while rx.recv().is_ok() {
-                while rx.recv_timeout(std::time::Duration::from_millis(300)).is_ok() {}
+                while rx
+                    .recv_timeout(std::time::Duration::from_millis(300))
+                    .is_ok()
+                {}
                 let _ = watcher_inner.reload();
             }
         });
@@ -189,17 +194,34 @@ impl SmalltalkHooks {
         })
     }
 
-    pub fn has_action(&self, set: &str, name: &str) -> bool {
+    pub fn has_script(&self, set: &str) -> bool {
         self.inner.scripts.read().unwrap().contains_key(set)
-            && self.inner
-                .scripts
-                .read()
-                .unwrap()
-                .get(set)
-                .is_some_and(|source| source.contains(&format!("action_{name}:")))
     }
 
-    pub fn before(&self, set: &str, op: &str, payload: &mut serde_json::Value) -> Result<(), SmalltalkError> {
+    pub fn has_action(&self, set: &str, name: &str) -> bool {
+        let x = self.inner.scripts.read().unwrap();
+        let c = x.contains_key(set);
+        if c {
+            trace!("script for set {} found", set);
+        } else {
+            warn!("script for set {} not found!", set);
+            for s in x.keys() {
+                warn!("   {} available", s);
+            }
+        }
+        c && x.get(set).is_some_and(|source| {
+            let r = source.contains(&format!("action_{name}:"));
+            trace!("checking source for action_{name}: -> {r:?}");
+            r
+        })
+    }
+
+    pub fn before(
+        &self,
+        set: &str,
+        op: &str,
+        payload: &mut serde_json::Value,
+    ) -> Result<(), SmalltalkError> {
         self.before_operation(set, op, payload, None, None)
     }
 
@@ -222,7 +244,12 @@ impl SmalltalkHooks {
         take_payload(result, payload)
     }
 
-    pub fn after(&self, set: &str, op: &str, payload: &mut serde_json::Value) -> Result<(), SmalltalkError> {
+    pub fn after(
+        &self,
+        set: &str,
+        op: &str,
+        payload: &mut serde_json::Value,
+    ) -> Result<(), SmalltalkError> {
         if !self.inner.scripts.read().unwrap().contains_key(set) {
             return Ok(());
         }
@@ -241,7 +268,8 @@ impl SmalltalkHooks {
         if !self.inner.scripts.read().unwrap().contains_key(set) {
             return Ok(());
         }
-        let mut context = ContextBuilder::new(set, "read", if key.is_some() { "entity" } else { "list" });
+        let mut context =
+            ContextBuilder::new(set, "read", if key.is_some() { "entity" } else { "list" });
         context.key(key.as_ref());
         context.query(query);
         let result = self.call(set, "beforeRead:", &context)?;
@@ -280,7 +308,11 @@ impl SmalltalkHooks {
         context.record(&record);
         let result = self.call(set, &format!("action_{name}:"), &context)?;
         match context_object_value(result, "patch") {
-            Some(patch) if patch.is_object() && !patch.as_object().is_some_and(|v| v.is_empty()) => Ok(patch),
+            Some(patch)
+                if patch.is_object() && !patch.as_object().is_some_and(|v| v.is_empty()) =>
+            {
+                Ok(patch)
+            }
             _ => Err(SmalltalkError::Script(format!(
                 "{set}.action_{name}: ctx.patch muss ein nichtleeres Objekt sein"
             ))),
@@ -295,7 +327,10 @@ impl SmalltalkHooks {
     ) -> Result<Value, SmalltalkError> {
         let class = set;
         let (declarations, statements) = context.build();
-        let mut source = format!("| ctx payload {} | ctx := PjlContext basicNew. ", declarations.join(" "));
+        let mut source = format!(
+            "| ctx payload {} | ctx := PjlContext basicNew. ",
+            declarations.join(" ")
+        );
         source.push_str("payload := nil. ");
         source.push_str(&statements);
         source.push_str(&format!(
@@ -374,7 +409,10 @@ impl ContextBuilder {
         ));
 
         if let Some(property) = &self.property {
-            statements.push_str(&format!("ctx property: {}. ", smalltalk_primitive(property)));
+            statements.push_str(&format!(
+                "ctx property: {}. ",
+                smalltalk_primitive(property)
+            ));
         } else {
             statements.push_str("ctx property: nil. ");
         }
@@ -388,18 +426,14 @@ impl ContextBuilder {
         ];
         for (name, value) in fields {
             if let Some(value) = value {
-                let (vars, source_statements) =
-                    json_to_smalltalk(value, &mut counter);
+                let (vars, source_statements) = json_to_smalltalk(value, &mut counter);
                 declarations.extend(vars.keys.clone());
                 statements.push_str(&source_statements);
                 let result = vars.result.clone().unwrap_or_else(|| "nil".to_string());
                 if name == "payload" {
                     statements.push_str(&format!(" payload := {result}. ctx payload: payload. "));
                 } else {
-                    statements.push_str(&format!(
-                        "ctx {name}: {}. ",
-                        result
-                    ));
+                    statements.push_str(&format!("ctx {name}: {}. ", result));
                 }
             } else if name == "payload" {
                 statements.push_str("payload := nil. ctx payload: payload. ");
@@ -424,11 +458,7 @@ fn json_to_smalltalk(value: &serde_json::Value, counter: &mut usize) -> (Vars, S
     (vars, statements)
 }
 
-fn json_expr(
-    value: &serde_json::Value,
-    counter: &mut usize,
-    vars: &mut Vars,
-) -> (String, String) {
+fn json_expr(value: &serde_json::Value, counter: &mut usize, vars: &mut Vars) -> (String, String) {
     match value {
         serde_json::Value::Null => ("nil".to_string(), String::new()),
         serde_json::Value::Bool(value) => (value.to_string(), String::new()),
@@ -443,11 +473,7 @@ fn json_expr(
                 statements.push_str(&source);
                 elements.push(expr);
             }
-            statements.push_str(&format!(
-                "{} := {{ {} }}. ",
-                temp,
-                elements.join(". ")
-            ));
+            statements.push_str(&format!("{} := {{ {} }}. ", temp, elements.join(". ")));
             (temp, statements)
         }
         serde_json::Value::Object(map) => {
@@ -535,7 +561,8 @@ fn context_object_value(result: Value, field: &str) -> Option<serde_json::Value>
         "patch" => 9,
         _ => return None,
     };
-    vars.get(index).and_then(|value| smalltalk_value_to_json(value).ok())
+    vars.get(index)
+        .and_then(|value| smalltalk_value_to_json(value).ok())
 }
 
 fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, SmalltalkError> {
@@ -562,17 +589,13 @@ fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, Smalltalk
             Ok(serde_json::Value::Array(result))
         }
         Value::Object(object) => {
-            let class = object
-                .class()
-                .map_err(SmalltalkError::Script)?;
+            let class = object.class().map_err(SmalltalkError::Script)?;
             if class.name().map_err(SmalltalkError::Script)? != "PjlJsonObject" {
                 return Err(SmalltalkError::Script(
                     "Unerwartetes Smalltalk-Objekt in JSON-Kontext".into(),
                 ));
             }
-            let vars = object
-                .get_instance_vars()
-                .map_err(SmalltalkError::Script)?;
+            let vars = object.get_instance_vars().map_err(SmalltalkError::Script)?;
             let (Some(keys), Some(values), Some(Value::Integer(count))) =
                 (vars.get(0), vars.get(1), vars.get(2))
             else {
@@ -599,12 +622,14 @@ fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, Smalltalk
             let mut map = serde_json::Map::new();
             for index in 0..usize::try_from(*count).unwrap_or(0).min(keys.len()) {
                 let key = match &keys[index] {
-                    Value::String(value) => value
-                        .to_rust_string()
-                        .map_err(SmalltalkError::Script)?,
-                    _ => return Err(SmalltalkError::Script(
-                        "PjlJsonObject-Schluessel muss ein String sein".into(),
-                    )),
+                    Value::String(value) => {
+                        value.to_rust_string().map_err(SmalltalkError::Script)?
+                    }
+                    _ => {
+                        return Err(SmalltalkError::Script(
+                            "PjlJsonObject-Schluessel muss ein String sein".into(),
+                        ));
+                    }
                 };
                 map.insert(key, smalltalk_value_to_json(&values[index])?);
             }
@@ -640,7 +665,9 @@ impl Inner {
         }
 
         let interpreter = build_interpreter().map_err(|e| anyhow::anyhow!(e))?;
-        interpreter.load_source(BRIDGE_SOURCE).map_err(|e| anyhow::anyhow!(e))?;
+        interpreter
+            .load_source(BRIDGE_SOURCE)
+            .map_err(|e| anyhow::anyhow!(e))?;
         for (set, source) in &sources {
             if let Err(error) = interpreter.load_source(source) {
                 errors.insert(format!("{set}.st"), error.to_string());
@@ -723,10 +750,11 @@ PjlEntity subclass: AccountSet [
         hooks.before("AccountSet", "create", &mut payload).unwrap();
         assert_eq!(payload["name"], "Firmenname");
 
+        // Die Regel greift erst bei der Aktivierung, Prepare bleibt frei.
         let draft = serde_json::json!({"city": "Berlin"});
         let current = serde_json::json!({"draft": draft});
         let mut payload = serde_json::json!({});
-        let error = hooks
+        hooks
             .before_operation(
                 "AccountSet",
                 "draft_prepare",
@@ -734,8 +762,7 @@ PjlEntity subclass: AccountSet [
                 None,
                 Some(&current),
             )
-            .unwrap_err();
-        assert!(error.to_string().contains("Stadt ist nicht Hannover"));
+            .unwrap();
         let activation_error = hooks
             .before_operation(
                 "AccountSet",
@@ -745,16 +772,18 @@ PjlEntity subclass: AccountSet [
                 Some(&current),
             )
             .unwrap_err();
-        assert!(activation_error
-            .to_string()
-            .contains("Stadt ist nicht Hannover"));
+        assert!(
+            activation_error
+                .to_string()
+                .contains("Stadt ist nicht Hannover")
+        );
 
         let draft = serde_json::json!({"city": "Hannover"});
         let current = serde_json::json!({"draft": draft});
         hooks
             .before_operation(
                 "AccountSet",
-                "draft_prepare",
+                "draft_activate",
                 &mut payload,
                 None,
                 Some(&current),

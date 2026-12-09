@@ -102,19 +102,24 @@ Object subclass: PjlEntity [
 ]
 "#;
 
-static RESOURCE_ROOT: OnceLock<PathBuf> = OnceLock::new();
+// Extraction must happen exactly once per process: `include_dir` truncates files
+// while writing, so concurrent extraction lets another thread read an empty
+// kernel file and fail with "Parent class ... not found".
+static RESOURCE_ROOT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
 fn resource_root() -> std::io::Result<&'static Path> {
-    if let Some(path) = RESOURCE_ROOT.get() {
-        return Ok(path);
-    }
+    RESOURCE_ROOT
+        .get_or_init(|| extract_resources().map_err(|e| e.to_string()))
+        .as_ref()
+        .map(PathBuf::as_path)
+        .map_err(|e| std::io::Error::other(e.clone()))
+}
+
+fn extract_resources() -> std::io::Result<PathBuf> {
     let path = std::env::temp_dir().join(format!("pjl-server-smalltalk-{}", std::process::id()));
-    if !path.exists() {
-        std::fs::create_dir_all(&path)?;
-    }
+    std::fs::create_dir_all(&path)?;
     RESOURCES.extract(&path)?;
-    let root = RESOURCE_ROOT.get_or_init(|| path);
-    Ok(root)
+    Ok(path)
 }
 
 fn build_interpreter() -> Result<Interpreter, InterpreterError> {
@@ -720,6 +725,24 @@ PjlEntity subclass: AccountSet [
         let record = serde_json::json!({"status": "Geplant"});
         let patch = hooks.action("AccountSet", "starten", record).unwrap();
         assert_eq!(patch["status"], "In Bearbeitung");
+    }
+
+    #[test]
+    fn concurrent_resource_access_sees_complete_kernel() {
+        let handles: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let root = resource_root().unwrap();
+                    let source = fs::read_to_string(root.join("smalltalk/kernel/ArrayColl.st"))
+                        .unwrap();
+                    assert!(source.contains("SequenceableCollection subclass: ArrayedCollection"));
+                    build_interpreter().unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
     }
 
     #[test]

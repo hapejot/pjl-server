@@ -85,7 +85,32 @@
             });
     }
 
-    // ── CDM bootstrap ───────────────────────────────────────────────
+    /**
+     * Serverversion in die Systemeigenschaften schreiben. Der Reiter "System"
+     * im Info-Dialog (Benutzermenue > Info) liest sie aus dem LogonSystem, der
+     * vom ContainerAdapter aus services.Container.adapter.config.systemProperties
+     * gebildet wird. Muss vor Container.init gesetzt sein.
+     */
+    function loadServerVersion(oUshellConfig) {
+        return fetch("/flp/version", { headers: { "Accept": "application/json" } })
+            .then(function (res) {
+                if (!res.ok) { throw new Error("HTTP " + res.status); }
+                return res.json();
+            })
+            .then(function (oInfo) {
+                var oServices = oUshellConfig.services = oUshellConfig.services || {};
+                var oContainer = oServices.Container = oServices.Container || {};
+                var oAdapter = oContainer.adapter = oContainer.adapter || {};
+                var oConfig = oAdapter.config = oAdapter.config || {};
+                var oSys = oConfig.systemProperties = oConfig.systemProperties || {};
+                oSys.productName = oSys.productName || "PJL Fiori Server";
+                oSys.productVersion = oInfo.version;
+                console.log("[flp-init] Server version:", oInfo.version);
+            })
+            .catch(function (e) {
+                console.warn("[flp-init] Could not load /flp/version:", e);
+            });
+    }
 
     // ── CDM bootstrap ───────────────────────────────────────────────
 
@@ -124,6 +149,9 @@
                         // from the siteDataUrl configured in sap-ushell-config.
 
                         loadServerUser(oUshellConfig)
+                            .then(function () {
+                                return loadServerVersion(oUshellConfig);
+                            })
                             .then(function () {
                                 return ushellUtils.requireAsync(["sap/ushell/bootstrap/Config"]);
                             })

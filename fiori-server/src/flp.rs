@@ -44,6 +44,14 @@ pub fn router() -> Router<AppState> {
         .route("/init.js", get(init))
         .route("/site.json", get(site))
         .route("/me", get(me))
+        .route("/version", get(version))
+}
+
+/// Serverversion, zur Build-Zeit aus `VERSION` und der Git-Commit-Anzahl gebildet (siehe `build.rs`).
+pub const SERVER_VERSION: &str = env!("PJL_SERVER_VERSION");
+
+async fn version() -> Json<Value> {
+    Json(json!({ "version": SERVER_VERSION }))
 }
 
 /// Aktueller Benutzer aus dem Auth-Header (siehe `crate::auth`).

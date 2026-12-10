@@ -24,6 +24,10 @@
 FROM rust:1-bookworm AS build
 ARG BIN_NAME
 ARG CARGO_BUILD_ARGS=""
+# Ohne .git im Build-Kontext (.dockerignore) kann build.rs die Commit-Anzahl nicht
+# ermitteln. Dann: docker build --build-arg PJL_BUILD_NUMBER=$(git rev-list --count HEAD) ...
+ARG PJL_BUILD_NUMBER=0
+ENV PJL_BUILD_NUMBER=${PJL_BUILD_NUMBER}
 WORKDIR /usr/src/app
 
 # Kompletten Workspace in einem Rutsch kopieren: Top-Level Cargo.toml,

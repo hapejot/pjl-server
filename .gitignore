@@ -26,3 +26,4 @@ video-store.zip
 fiori-server/testdata
 data.sqlite
 workbench
+export-*

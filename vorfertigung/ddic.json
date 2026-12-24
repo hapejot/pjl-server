@@ -62,8 +62,7 @@
             "spaetester_start",
             "spaetestes_ende",
             "prioritaet",
-            "auftragsart",
-            "zeichnung"
+            "auftragsart"
           ],
           "title": "Auftrag"
         },

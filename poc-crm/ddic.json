@@ -1,129 +1,203 @@
 {
-  "packages": [
+  "apps": [
     {
-      "name": "crm"
+      "main_entity": "Account",
+      "name": "accounts",
+      "package": {
+        "name": "crm"
+      },
+      "subtitle": "Alle Kunden",
+      "title": "Firmen"
+    },
+    {
+      "main_entity": "Contact",
+      "name": "contacts",
+      "package": {
+        "name": "crm"
+      },
+      "subtitle": "Ansprechpartner",
+      "title": "Kontakte"
+    },
+    {
+      "main_entity": "Opportunity",
+      "name": "opportunities",
+      "package": {
+        "name": "crm"
+      },
+      "subtitle": "Verkaufschancen",
+      "title": "Verkaufschancen"
+    }
+  ],
+  "component_uses": [
+    {
+      "component": "TimeRange",
+      "entity": "Opportunity",
+      "fields": {
+        "duration": "duration_minutes",
+        "end": "ends_at",
+        "start": "starts_at"
+      },
+      "instance": "zeitraum",
+      "labels": {
+        "duration": "Dauer (Minuten)",
+        "end": "Ende",
+        "start": "Beginn"
+      },
+      "section_title": "Zeitraum"
+    }
+  ],
+  "components": [
+    {
+      "kind": "time_range",
+      "name": "TimeRange",
+      "script": "components/TimeRange",
+      "step_minutes": 5,
+      "unit": "minutes"
     }
   ],
   "entities": [
     {
-      "name": "Account",
-      "package": "crm",
-      "type_name": "Firma",
-      "type_name_plural": "Firmen",
       "fields": [
         {
           "Atom": {
-            "name": "name",
+            "edm_type": "Edm.String",
             "label": "Firma",
-            "edm_type": "Edm.String",
-            "max_length": 255
-          }
-        },
-        {
-          "Atom": {
-            "name": "industry",
-            "label": "Branche",
-            "edm_type": "Edm.String",
-            "max_length": 100
-          }
-        },
-        {
-          "Atom": {
-            "name": "city",
-            "label": "Stadt",
-            "edm_type": "Edm.String",
-            "max_length": 100
-          }
-        },
-        {
-          "Atom": {
-            "name": "website",
-            "label": "Website",
-            "edm_type": "Edm.String",
             "max_length": 255,
-            "link": true
-          }
-        }
-      ],
-      "list_views":[
-        { "name":"default",
-          "columns": ["name",
-                      {"field":"industry", "width":"15em"},
-                      {"field":"city", "width":"15em"},
-                      "_Contacts/name"]}]
-    },
-    {
-      "name": "Contact",
-      "package": "crm",
-      "type_name": "Kontakt",
-      "type_name_plural": "Kontakte",
-      "fields": [
-        {
-          "Atom": {
-            "name": "name",
-            "label": "Kontakt",
-            "edm_type": "Edm.String",
-            "max_length": 255
+            "name": "name"
           }
         },
         {
           "Atom": {
-            "name": "email",
-            "label": "E-Mail",
             "edm_type": "Edm.String",
-            "max_length": 255
+            "label": "Branche",
+            "max_length": 100,
+            "name": "industry"
           }
         },
         {
           "Atom": {
-            "name": "phone",
-            "label": "Telefon",
             "edm_type": "Edm.String",
-            "max_length": 50
+            "label": "Stadt",
+            "max_length": 100,
+            "name": "city"
+          }
+        },
+        {
+          "Atom": {
+            "edm_type": "Edm.String",
+            "label": "Website",
+            "link": true,
+            "max_length": 255,
+            "name": "website"
+          }
+        },
+        {
+          "Atom": {
+            "edm_type": "Edm.String",
+            "label": "Info",
+            "max_length": 2000,
+            "name": "info"
           }
         }
       ],
       "list_views": [
-        {"name":"default", "columns":[
-          {"field": "name"},
-          {"field": "account"}
-        ]}
-      ]
+        {
+          "columns": [
+            {
+              "field": "name"
+            },
+            {
+              "field": "industry",
+              "width": "15em"
+            },
+            {
+              "field": "city",
+              "width": "15em"
+            }
+          ],
+          "name": "default"
+        }
+      ],
+      "name": "Account",
+      "package": "crm",
+      "type_name": "Firma",
+      "type_name_plural": "Firmen"
     },
     {
-      "name": "Opportunity",
-      "package": "crm",
-      "type_name": "Verkaufschance",
-      "type_name_plural": "Verkaufschancen",
       "fields": [
         {
           "Atom": {
-            "name": "name",
+            "edm_type": "Edm.String",
+            "label": "Kontakt",
+            "max_length": 255,
+            "name": "name"
+          }
+        },
+        {
+          "Atom": {
+            "edm_type": "Edm.String",
+            "label": "E-Mail",
+            "max_length": 255,
+            "name": "email"
+          }
+        },
+        {
+          "Atom": {
+            "edm_type": "Edm.String",
+            "label": "Telefon",
+            "max_length": 50,
+            "name": "phone"
+          }
+        }
+      ],
+      "list_views": [
+        {
+          "columns": [
+            {
+              "field": "name"
+            },
+            {
+              "field": "account"
+            }
+          ],
+          "name": "default"
+        }
+      ],
+      "name": "Contact",
+      "package": "crm",
+      "type_name": "Kontakt",
+      "type_name_plural": "Kontakte"
+    },
+    {
+      "fields": [
+        {
+          "Atom": {
+            "edm_type": "Edm.String",
             "label": "Verkaufschance",
-            "edm_type": "Edm.String",
-            "max_length": 255
+            "max_length": 255,
+            "name": "name"
           }
         },
         {
           "Atom": {
-            "name": "stage",
+            "edm_type": "Edm.String",
             "label": "Phase",
-            "edm_type": "Edm.String",
-            "max_length": 50
+            "max_length": 50,
+            "name": "stage"
           }
         },
         {
           "Atom": {
-            "name": "currency_code",
-            "label": "Währung",
             "edm_type": "Edm.String",
+            "label": "Währung",
             "max_length": 3,
+            "name": "currency_code",
             "value_list": {
               "EntityRef": {
-                "entity_set": "CurrencySet",
-                "key_property": "code",
                 "display_property": "name",
+                "entity_set": "CurrencySet",
                 "filters": [],
+                "key_property": "code",
                 "prefer_dialog": false
               }
             }
@@ -131,32 +205,26 @@
         },
         {
           "Measure": {
-            "name": "amount",
+            "kind": "Currency",
             "label": "Betrag",
+            "name": "amount",
             "precision": 15,
             "scale": 2,
-            "unit_field": "currency_code",
-            "kind": "Currency"
+            "unit_field": "currency_code"
           }
         },
         {
           "Atom": {
-            "name": "duration_unit",
-            "label": "Dauereinheit",
             "edm_type": "Edm.String",
+            "label": "Dauereinheit",
             "max_length": 3,
+            "name": "duration_unit",
             "value_list": {
               "EntityRef": {
-                "entity_set": "UnitOfMeasureSet",
-                "key_property": "code",
                 "display_property": "name",
+                "entity_set": "UnitOfMeasureSet",
                 "filters": [],
-                "constant_filters": [
-                  {
-                    "target_property": "dimension",
-                    "value": "time"
-                  }
-                ],
+                "key_property": "code",
                 "prefer_dialog": false
               }
             }
@@ -164,33 +232,33 @@
         },
         {
           "Measure": {
-            "name": "duration",
+            "kind": "Unit",
             "label": "Dauer",
+            "name": "duration",
             "precision": 10,
             "scale": 0,
-            "unit_field": "duration_unit",
-            "kind": "Unit"
+            "unit_field": "duration_unit"
           }
         },
         {
           "Atom": {
-            "name": "close_date",
+            "edm_type": "Edm.Date",
             "label": "Abschlussdatum",
-            "edm_type": "Edm.Date"
+            "name": "close_date"
           }
         },
         {
           "Atom": {
-            "name": "unit_code",
-            "label": "Mengeneinheit",
             "edm_type": "Edm.String",
+            "label": "Mengeneinheit",
             "max_length": 3,
+            "name": "unit_code",
             "value_list": {
               "EntityRef": {
-                "entity_set": "UnitOfMeasureSet",
-                "key_property": "code",
                 "display_property": "name",
+                "entity_set": "UnitOfMeasureSet",
                 "filters": [],
+                "key_property": "code",
                 "prefer_dialog": false
               }
             }
@@ -198,20 +266,20 @@
         },
         {
           "Measure": {
-            "name": "quantity",
+            "kind": "Unit",
             "label": "Menge",
+            "name": "quantity",
             "precision": 15,
             "scale": 3,
-            "unit_field": "unit_code",
-            "kind": "Unit"
+            "unit_field": "unit_code"
           }
         },
         {
           "Atom": {
-            "name": "status",
-            "label": "Status",
             "edm_type": "Edm.String",
+            "label": "Status",
             "max_length": 20,
+            "name": "status",
             "value_list": {
               "FieldValueList": {
                 "list_id": "1f057ed4-cc46-48f4-87ef-f005e060063b",
@@ -221,44 +289,59 @@
           }
         }
       ],
-      "list_views":[
-        { "name":"default",
-          "columns": ["name",
-                      {"field":"amount", "width":"15em"},
-                      "account" ]}]
+      "list_views": [
+        {
+          "columns": [
+            {
+              "field": "name"
+            },
+            {
+              "field": "amount",
+              "width": "15em"
+            },
+            {
+              "field": "account"
+            }
+          ],
+          "name": "default"
+        }
+      ],
+      "name": "Opportunity",
+      "package": "crm",
+      "type_name": "Verkaufschance",
+      "type_name_plural": "Verkaufschancen"
     },
     {
-      "name": "Currency",
-      "package": "crm",
-      "type_name": "Währung",
-      "type_name_plural": "Währungen",
       "audited": false,
+      "draft_enabled": false,
       "fields": [
         {
           "Atom": {
-            "name": "code",
-            "label": "Code",
             "edm_type": "Edm.String",
+            "label": "Code",
             "max_length": 3,
+            "name": "code",
             "unit_scale_field": "decimal_places"
           }
         },
         {
           "Atom": {
-            "name": "name",
-            "label": "Bezeichnung",
             "edm_type": "Edm.String",
-            "max_length": 50
+            "label": "Bezeichnung",
+            "max_length": 50,
+            "name": "name"
           }
         },
         {
           "Atom": {
-            "name": "decimal_places",
+            "edm_type": "Edm.Byte",
             "label": "Nachkommastellen",
-            "edm_type": "Edm.Byte"
+            "name": "decimal_places"
           }
         }
       ],
+      "name": "Currency",
+      "package": "crm",
       "seed": [
         {
           "code": "EUR",
@@ -316,175 +399,152 @@
           "name": "Kuwait-Dinar"
         }
       ],
-      "draft_enabled": false
+      "type_name": "Währung",
+      "type_name_plural": "Währungen"
     },
     {
-      "name": "UnitOfMeasure",
-      "package": "crm",
-      "type_name": "Mengeneinheit",
-      "type_name_plural": "Mengeneinheiten",
+      "audited": false,
+      "draft_enabled": false,
       "fields": [
         {
           "Atom": {
-            "name": "code",
+            "code_list": "UnitsOfMeasure",
+            "edm_type": "Edm.String",
             "label": "Code",
-            "edm_type": "Edm.String",
             "max_length": 3,
-            "unit_scale_field": "decimal_places",
-            "code_list": "UnitsOfMeasure"
+            "name": "code",
+            "unit_scale_field": "decimal_places"
           }
         },
         {
           "Atom": {
-            "name": "name",
+            "edm_type": "Edm.String",
             "label": "Bezeichnung",
-            "edm_type": "Edm.String",
-            "max_length": 50
+            "max_length": 50,
+            "name": "name"
           }
         },
         {
           "Atom": {
-            "name": "decimal_places",
+            "edm_type": "Edm.Byte",
             "label": "Nachkommastellen",
-            "edm_type": "Edm.Byte"
+            "name": "decimal_places"
           }
         },
         {
           "Atom": {
-            "name": "dimension",
-            "label": "Dimension",
             "edm_type": "Edm.String",
-            "max_length": 20
+            "label": "Dimension",
+            "max_length": 20,
+            "name": "dimension"
           }
         }
       ],
+      "name": "UnitOfMeasure",
+      "package": "crm",
       "seed": [
         {
           "code": "PCS",
-          "name": "Stueck",
           "decimal_places": 0,
-          "dimension": "count"
+          "dimension": "count",
+          "name": "Stueck"
         },
         {
           "code": "KG",
-          "name": "Kilogramm",
           "decimal_places": 3,
-          "dimension": "mass"
+          "dimension": "mass",
+          "name": "Kilogramm"
         },
         {
           "code": "G",
-          "name": "Gramm",
           "decimal_places": 0,
-          "dimension": "mass"
+          "dimension": "mass",
+          "name": "Gramm"
         },
         {
           "code": "L",
-          "name": "Liter",
           "decimal_places": 3,
-          "dimension": "volume"
+          "dimension": "volume",
+          "name": "Liter"
         },
         {
           "code": "M",
-          "name": "Meter",
           "decimal_places": 2,
-          "dimension": "length"
+          "dimension": "length",
+          "name": "Meter"
         },
         {
           "code": "H87",
-          "name": "Stueck (H87)",
           "decimal_places": 0,
-          "dimension": "count"
+          "dimension": "count",
+          "name": "Stueck (H87)"
         },
         {
           "code": "KWH",
-          "name": "Kilowattstunde",
           "decimal_places": 2,
-          "dimension": "energy"
+          "dimension": "energy",
+          "name": "Kilowattstunde"
         },
         {
           "code": "TO",
-          "name": "Tonne",
           "decimal_places": 3,
-          "dimension": "mass"
+          "dimension": "mass",
+          "name": "Tonne"
         },
         {
           "code": "H",
-          "name": "Stunde",
           "decimal_places": 0,
-          "dimension": "time"
+          "dimension": "time",
+          "name": "Stunde"
         },
         {
           "code": "MIN",
-          "name": "Minute",
           "decimal_places": 0,
-          "dimension": "time"
+          "dimension": "time",
+          "name": "Minute"
         },
         {
           "code": "S",
-          "name": "Sekunde",
           "decimal_places": 0,
-          "dimension": "time"
+          "dimension": "time",
+          "name": "Sekunde"
         },
         {
           "code": "D",
-          "name": "Tag",
           "decimal_places": 0,
-          "dimension": "time"
+          "dimension": "time",
+          "name": "Tag"
         }
       ],
-      "audited": false,
-      "draft_enabled": false
+      "type_name": "Mengeneinheit",
+      "type_name_plural": "Mengeneinheiten"
+    }
+  ],
+  "packages": [
+    {
+      "name": "crm"
     }
   ],
   "relationships": [
     {
+      "many": "Contact",
+      "many_label": "Firma",
+      "many_property": "account",
       "name": "contact_account_id",
       "one": "Account",
       "one_field": "_Contacts",
-      "many": "Contact",
-      "many_property": "account",
-      "package": "crm",
       "one_label": "Kontakte",
-      "many_label": "Firma"
+      "package": "crm"
     },
     {
+      "many": "Opportunity",
+      "many_label": "Firma",
+      "many_property": "account",
       "name": "opportunity_account_id",
       "one": "Account",
       "one_field": "_Opportunities",
-      "many": "Opportunity",
-      "many_property": "account",
-      "package": "crm",
       "one_label": "Verkaufschancen",
-      "many_label": "Firma"
-    }
-  ],
-  "apps": [
-    {
-      "name": "accounts",
-      "title": "Firmen",
-      "main_entity": "Account",
-      "subtitle": "Alle Kunden",
-      "package": {
-        "name": "crm"
-      }
-    },
-    {
-      "name": "contacts",
-      "title": "Kontakte",
-      "main_entity": "Contact",
-      "subtitle": "Ansprechpartner",
-      "package": {
-        "name": "crm"
-      }
-    },
-    {
-      "name": "opportunities",
-      "title": "Verkaufschancen",
-      "main_entity": "Opportunity",
-      "subtitle": "Verkaufschancen",
-      "package": {
-        "name": "crm"
-      }
+      "package": "crm"
     }
   ],
   "value_lists": [
@@ -508,33 +568,6 @@
           "sort": 3
         }
       ]
-    }
-  ],
-  "components": [
-    {
-      "name": "TimeRange",
-      "kind": "time_range",
-      "script": "components/TimeRange",
-      "unit": "minutes",
-      "step_minutes": 5
-    }
-  ],
-  "component_uses": [
-    {
-      "entity": "Opportunity",
-      "component": "TimeRange",
-      "instance": "zeitraum",
-      "fields": {
-        "start": "starts_at",
-        "end": "ends_at",
-        "duration": "duration_minutes"
-      },
-      "labels": {
-        "start": "Beginn",
-        "end": "Ende",
-        "duration": "Dauer (Minuten)"
-      },
-      "section_title": "Zeitraum"
     }
   ]
 }

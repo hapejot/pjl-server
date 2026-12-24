@@ -388,6 +388,9 @@ ctx patch at: 'status' put: 'in_progress'.` Rhai- und Smalltalk-Skripte können 
 einem Projekt gemischt werden: Die Aktionen eines Sets implementiert das Skript
 dieses Sets, egal in welcher Sprache.
 
+In das Server-Log schreiben Smalltalk-Skripte mit `ApplicationLog info: 'Text'`, `warning:` und
+`error:`. Ausführliche Beispiele enthält `scripting-smalltalk-de.md`.
+
 Der Server prüft beim Start Aktionsnamen und Skriptfunktionen. Gibt es für ein
 Set ein Skript, muss es alle Aktionen des Sets enthalten; jede Aktion muss in
 genau einem Skript implementiert sein. Änderungen an der

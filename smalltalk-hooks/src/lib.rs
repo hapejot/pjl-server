@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, OnceLock, RwLock},
@@ -84,6 +85,23 @@ Object subclass: PjlContext [
     patch: value [ patch := value. ^patch ]
 ]
 
+Object subclass: ApplicationLog [
+    ApplicationLog class >> info: value [ ^self write: 'info' value: value ]
+    ApplicationLog class >> warning: value [ ^self write: 'warning' value: value ]
+    ApplicationLog class >> error: value [ ^self write: 'error' value: value ]
+    ApplicationLog class >> write: level value: value [
+        <primitive: Pjl_ApplicationLog_write>
+        ^self
+    ]
+]
+
+Object subclass: Transcript [
+    Transcript class >> show: value [ ApplicationLog info: value. ^self ]
+    Transcript class >> showCr: value [ ApplicationLog info: value. ^self ]
+    Transcript class >> cr [ ^self ]
+    Transcript class >> nl [ ^self ]
+]
+
 Object subclass: PjlEntity [
     beforeCreate: ctx [ ^ctx ]
     beforePatch: ctx [ ^ctx ]
@@ -127,7 +145,60 @@ fn build_interpreter() -> Result<Interpreter, InterpreterError> {
         path: PathBuf::from("<smalltalk resources>"),
         source: Box::new(e),
     })?;
-    Interpreter::with_boot_file(root.join("boot.yaml"))
+    let interpreter = Interpreter::with_boot_file(root.join("boot.yaml"))?;
+    interpreter.register_primitive("Pjl_ApplicationLog_write", Arc::new(write_log))?;
+    Ok(interpreter)
+}
+
+thread_local! {
+    /// Set und Methode des laufenden Aufrufs als Herkunft der Log-Eintraege.
+    static LOG_SOURCE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Setzt die Herkunft fuer die Dauer eines Aufrufs und stellt sie danach wieder her.
+struct LogSource(String);
+
+impl LogSource {
+    fn enter(set: &str, method: &str) -> Self {
+        let source = format!("{set}.{}", method.trim_end_matches(':'));
+        Self(LOG_SOURCE.with(|current| current.replace(source)))
+    }
+}
+
+impl Drop for LogSource {
+    fn drop(&mut self) {
+        LOG_SOURCE.with(|current| current.replace(std::mem::take(&mut self.0)));
+    }
+}
+
+fn write_log(
+    receiver: &Value,
+    args: &[Value],
+) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+    let [Value::String(level), value] = args else {
+        return Err("ApplicationLog: Stufe und Wert erwartet".into());
+    };
+    let text = log_text(value);
+    LOG_SOURCE.with(|source| {
+        let source = source.borrow();
+        match level.to_rust_string()?.as_str() {
+            "error" => error!(target: "smalltalk_hooks::script", "{source}: {text}"),
+            "warning" => warn!(target: "smalltalk_hooks::script", "{source}: {text}"),
+            _ => info!(target: "smalltalk_hooks::script", "{source}: {text}"),
+        }
+        Ok(receiver.clone())
+    })
+}
+
+/// Texte unveraendert, alles andere als JSON. Zeilenumbrueche werden maskiert, damit
+/// Benutzereingaben keine zusaetzlichen Log-Zeilen vortaeuschen koennen.
+fn log_text(value: &Value) -> String {
+    match smalltalk_value_to_json(value) {
+        Ok(serde_json::Value::String(text)) => text.replace('\r', "\\r").replace('\n', "\\n"),
+        Ok(value) => value.to_string(),
+        // Ein Log-Aufruf soll die Fachoperation nicht abbrechen.
+        Err(_) => "<nicht darstellbares Objekt>".to_string(),
+    }
 }
 
 fn stem(name: &str) -> Option<&str> {
@@ -341,6 +412,7 @@ impl SmalltalkHooks {
         source.push_str(&format!(
             " ctx payload: payload. ^({class} basicNew) {method} ctx"
         ));
+        let _source = LogSource::enter(set, method);
         self.inner
             .interpreter
             .read()
@@ -725,6 +797,93 @@ PjlEntity subclass: AccountSet [
         let record = serde_json::json!({"status": "Geplant"});
         let patch = hooks.action("AccountSet", "starten", record).unwrap();
         assert_eq!(patch["status"], "In Bearbeitung");
+    }
+
+    #[derive(Clone, Default)]
+    struct LogBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn application_log_writes_level_source_and_value() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("LogSet.st"),
+            r#"
+PjlEntity subclass: LogSet [
+    beforeCreate: ctx [
+        ApplicationLog info: 'Größe ', (ctx payload at: 'name').
+        ApplicationLog warning: 9.5.
+        ApplicationLog info: nil.
+        ApplicationLog info: ctx payload.
+        ApplicationLog info: ctx.
+        Transcript show: 'eins'; cr; showCr: 'zwei'.
+        ^ctx
+    ]
+    beforeDraftActivate: ctx [
+        ApplicationLog error: 'abgelehnt'.
+        self error: 'Stopp'
+    ]
+    action_starten: ctx [
+        ApplicationLog info: 'Aktion'.
+        ctx patch: PjlJsonObject basicNew initialize.
+        ctx patch at: 'status' put: 'x'.
+        ^ctx
+    ]
+]
+"#,
+        )
+        .unwrap();
+        let hooks = SmalltalkHooks::load(dir.path()).unwrap();
+        assert_eq!(hooks.status()["errors"], serde_json::json!({}));
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let mut payload = serde_json::json!({"name": "a\nb"});
+            hooks.before("LogSet", "create", &mut payload).unwrap();
+            // Protokollieren veraendert die Daten nicht.
+            assert_eq!(payload, serde_json::json!({"name": "a\nb"}));
+            // Eintraege vor einem Abbruch bleiben erhalten.
+            hooks
+                .before("LogSet", "draft_activate", &mut payload)
+                .unwrap_err();
+            hooks
+                .action("LogSet", "starten", serde_json::json!({}))
+                .unwrap();
+        });
+        let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.trim().split_once(" smalltalk_hooks::script: "))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("INFO", "LogSet.beforeCreate: Größe a\\nb"),
+                ("WARN", "LogSet.beforeCreate: 9.5"),
+                ("INFO", "LogSet.beforeCreate: null"),
+                ("INFO", r#"LogSet.beforeCreate: {"name":"a\nb"}"#),
+                ("INFO", "LogSet.beforeCreate: <nicht darstellbares Objekt>"),
+                ("INFO", "LogSet.beforeCreate: eins"),
+                ("INFO", "LogSet.beforeCreate: zwei"),
+                ("ERROR", "LogSet.beforeDraftActivate: abgelehnt"),
+                ("INFO", "LogSet.action_starten: Aktion"),
+            ]
+        );
+        assert!(LOG_SOURCE.with(|source| source.borrow().is_empty()));
     }
 
     #[test]

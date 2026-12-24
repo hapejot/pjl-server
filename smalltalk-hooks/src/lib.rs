@@ -924,9 +924,38 @@ PjlEntity subclass: LogSet [
     }
 
     #[test]
-    fn poc_crm_account_rules_load_and_validate_draft() {
+    fn poc_crm_scripts_load_without_errors() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../poc-crm/scripts");
         let hooks = SmalltalkHooks::load(dir).unwrap();
+        assert_eq!(hooks.status()["errors"], serde_json::json!({}));
+        assert!(hooks.has_script("AccountSet"));
+    }
+
+    // Eigene Regeln statt des Demo-Skripts, damit Aenderungen dort den Test nicht brechen.
+    #[test]
+    fn account_rules_change_payload_and_validate_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("AccountSet.st"),
+            r#"
+PjlEntity subclass: AccountSet [
+    beforeCreate: ctx [
+        ctx payload at: 'name' put: 'Firmenname'.
+        ^ctx
+    ]
+
+    beforeDraftActivate: ctx [
+        | draft |
+        draft := ctx current at: 'draft'.
+        (draft at: 'city') = 'Hannover'
+            ifFalse: [self error: 'Stadt ist nicht Hannover'].
+        ^ctx
+    ]
+]
+"#,
+        )
+        .unwrap();
+        let hooks = SmalltalkHooks::load(dir.path()).unwrap();
 
         let mut payload = serde_json::json!({"name": "Alt"});
         hooks.before("AccountSet", "create", &mut payload).unwrap();

@@ -1,0 +1,604 @@
+---
+title: Fiori Lighthouse
+subtitle: Scripting-Rezepte in Smalltalk
+author: Peter Jaeckel
+papersize: a4
+pagestyle: headings
+margin-top:     20mm
+margin-bottom:  20mm
+margin-left:    20mm
+margin-right:   20mm
+---
+
+# Scripting in Smalltalk: Lösungen für typische Aufgaben
+
+Dieses Dokument zeigt fertige Lösungen für drei Aufgaben:
+
+| Aufgabe | Abschnitt |
+|---|---|
+| Einen Eintrag in das System-Log schreiben | 3 |
+| Einen Wert prüfen und mit einer Fehlermeldung ablehnen | 4 |
+| Werte auf Basis anderer Werte ergänzen | 5 |
+
+Die Abschnitte 1 und 2 enthalten die Grundlagen, auf denen alle Lösungen aufbauen. Abschnitt 6
+führt alles in einem Skript zusammen, Abschnitt 7 listet die Stolperfallen der Smalltalk-Umgebung.
+Den allgemeinen Überblick über Skripte und Aktionen gibt `customizing-de.md`, Abschnitt 11.
+
+Alle Beispiele verwenden die Entität `Offer` (Angebot) mit diesen Feldern:
+
+| Feld | Typ | Bedeutung |
+|---|---|---|
+| `title` | `Edm.String` | Titel |
+| `customer` | `Edm.String` | Kunde |
+| `city`, `region` | `Edm.String` | Stadt und Vertriebsregion |
+| `email` | `Edm.String` | E-Mail-Adresse |
+| `quantity` | `Edm.Int32` | Menge |
+| `unit_price`, `total` | `Edm.Double` | Einzelpreis und Gesamtbetrag |
+
+---
+
+## 1. Grundlagen
+
+### Datei und Klasse
+
+Ein Skript liegt unter `<MODEL_ROOT>/scripts/<Entität>Set.st`. Die Klasse heißt wie die Datei, für
+`Offer` also `OfferSet`. Der Server ruft je Ereignis eine Methode auf. Jede dieser Methoden bekommt
+den Kontext `ctx` und muss ihn mit `^ctx` zurückgeben.
+
+### Welches Ereignis wofür?
+
+| Methode | Zeitpunkt | Geeignet für |
+|---|---|---|
+| `beforeCreate:` | vor dem Anlegen | Vorbelegen, Ergänzen |
+| `beforePatch:` | vor jeder Feldänderung | Ergänzen, Prüfung einzelner Eingaben |
+| `beforeDraftActivate:` | beim Sichern des Entwurfs | Pflichtfelder, Prüfung des ganzen Satzes |
+| `beforeDelete:` | vor dem Löschen | Löschen verhindern |
+
+Beim Bearbeiten in der Oberfläche wird jede Feldänderung sofort als Patch in den Entwurf geschrieben.
+Erst das Sichern aktiviert den Entwurf.
+
+### Was steht im Kontext?
+
+| Ausdruck | Inhalt |
+|---|---|
+| `ctx payload` | die Daten dieser Operation |
+| `ctx current at: 'draft'` | gespeicherter Entwurf oder `nil` |
+| `ctx current at: 'active'` | gespeicherter aktiver Satz oder `nil` |
+| `ctx key` | Schlüssel mit `ID` und `IsActiveEntity`; beim Anlegen meist `nil` |
+| `ctx set`, `ctx op` | Name des Sets und der Operation, z. B. `'OfferSet'` und `'patch'` |
+
+Der Inhalt von `ctx payload` hängt vom Ereignis ab:
+
+* **`beforeCreate:`** enthält die mitgegebenen Felder. Die Oberfläche legt oft einen leeren Entwurf an.
+* **`beforePatch:`** enthält **nur die geänderten Felder**. Alle anderen stehen in `ctx current`.
+* **`beforeDraftActivate:`** enthält **nur den Schlüssel**. Der Satz steht in `ctx current at: 'draft'`.
+  Feldänderungen am Payload werden hier nicht gespeichert.
+
+Felder liest man mit `at:` und schreibt sie mit `at:put:`. Fehlt ein Feld, liefert `at:` den Wert `nil`.
+
+## 2. Gemeinsame Hilfsklasse
+
+Einige Funktionen braucht fast jedes Skript. Sie stehen deshalb einmal in einer gemeinsamen
+Oberklasse. Skripte werden in alphabetischer Reihenfolge der Dateinamen geladen. Das Präfix `00_`
+stellt sicher, dass die Oberklasse vor allen anderen Klassen bekannt ist.
+
+Datei `<MODEL_ROOT>/scripts/00_Basis.st`:
+
+```smalltalk
+PjlEntity subclass: AppEntity [
+
+    "Kommt das Feld in den Daten vor, auch wenn sein Wert leer ist?"
+    hat: feld in: objekt [
+        1 to: objekt count do: [:i |
+            (objekt keys at: i) = feld ifTrue: [^true]
+        ].
+        ^false
+    ]
+
+    "Der künftige Wert: neu aus der Eingabe, sonst aus dem gespeicherten Satz."
+    wert: feld in: ctx [
+        | satz |
+        (self hat: feld in: ctx payload) ifTrue: [^ctx payload at: feld].
+        ctx key = nil ifTrue: [^nil].
+        satz := (ctx key at: 'IsActiveEntity')
+            ifTrue: [ctx current at: 'active']
+            ifFalse: [ctx current at: 'draft'].
+        satz = nil ifTrue: [^nil].
+        ^satz at: feld
+    ]
+
+    "Leer sind nil, '' und Texte, die nur aus Leerzeichen bestehen."
+    istLeer: text [
+        text = nil ifTrue: [^true].
+        1 to: text size do: [:i |
+            (text at: i) = $  ifFalse: [^false]
+        ].
+        ^true
+    ]
+
+    "Macht aus '9.5' die Zahl 9.5. Zahlen und nil bleiben unverändert."
+    zahl: wert [
+        | ziffern summe teiler hatPunkt negativ zeichen stelle |
+        wert = nil ifTrue: [^nil].
+        wert isNumber ifTrue: [^wert].
+        (self istLeer: wert) ifTrue: [^nil].
+        ziffern := '0123456789'.
+        summe := 0.
+        teiler := 1.
+        hatPunkt := false.
+        negativ := false.
+        1 to: wert size do: [:i |
+            zeichen := wert at: i.
+            (i = 1 and: [zeichen = $-])
+                ifTrue: [negativ := true]
+                ifFalse: [
+                    (zeichen = $. and: [hatPunkt not])
+                        ifTrue: [hatPunkt := true]
+                        ifFalse: [
+                            stelle := ziffern indexOf: zeichen.
+                            stelle = 0 ifTrue: [
+                                self error: '"', wert, '" ist keine gültige Zahl'
+                            ].
+                            summe := summe * 10 + stelle - 1.
+                            hatPunkt ifTrue: [teiler := teiler * 10]
+                        ]
+                ]
+        ].
+        negativ ifTrue: [summe := summe negated].
+        teiler = 1 ifTrue: [^summe].
+        ^summe * 1.0 / teiler
+    ]
+]
+```
+
+Eigene Klassen leiten danach von `AppEntity` statt von `PjlEntity` ab.
+
+**Warum `zahl:`?** Neue Eingaben kommen als Zahl an. Gespeicherte Werte vom Typ `Edm.Double` und
+`Edm.Decimal` liefert der Server in `ctx current` dagegen als Text, etwa `'9.5'`. Ohne Umwandlung
+bricht eine Berechnung mit `Numeric operation requires number arguments` ab.
+
+## 3. Eintrag in das System-Log
+
+### Aufgabe
+
+Ein Skript soll festhalten, dass etwas Bestimmtes passiert ist, zum Beispiel dass sich die Stadt
+geändert hat oder dass ein Angebot aktiviert wurde.
+
+### Lösung
+
+Die Klasse `ApplicationLog` schreibt in das Log des Servers. Sie steht in jeder Methode zur
+Verfügung, auch in Aktionen:
+
+| Aufruf | Stufe | Wofür |
+|---|---|---|
+| `ApplicationLog info: ...` | `INFO` | normale Ereignisse |
+| `ApplicationLog warning: ...` | `WARN` | auffällig, aber kein Abbruch |
+| `ApplicationLog error: ...` | `ERROR` | Fehler; **bricht die Operation nicht ab** |
+
+Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+
+```smalltalk
+AppEntity subclass: OfferSet [
+
+    beforePatch: ctx [
+        (self hat: 'city' in: ctx payload)
+            ifTrue: [ApplicationLog info: 'Stadt wurde geändert'].
+        ^ctx
+    ]
+
+    beforeDraftActivate: ctx [
+        | angebot |
+        angebot := ctx current at: 'draft'.
+        (self istLeer: (angebot at: 'customer')) ifTrue: [
+            ApplicationLog warning: 'Abgelehnt ohne Kunde: ', (angebot at: 'ID').
+            self error: 'Bitte einen Kunden angeben'
+        ].
+        ^ctx
+    ]
+
+    afterDraftActivate: ctx [
+        ApplicationLog info: 'Aktiviert: ', (ctx payload at: 'ID').
+        ^ctx
+    ]
+]
+```
+
+### Ergebnis
+
+Set und Methode ergänzt der Server selbst. Die Einträge erscheinen mit dem Ziel
+`smalltalk_hooks::script` in der Server-Ausgabe. Die letzten 500 Log-Einträge liefert der Server auch
+über HTTP:
+
+```
+curl "http://<server>/status/logs?limit=50"
+```
+
+```json
+{ "level": "INFO", "target": "smalltalk_hooks::script",
+  "message": "OfferSet.beforePatch: Stadt wurde geändert" }
+```
+
+Jeder Eintrag enthält zusätzlich den Zeitstempel `ts_ms`.
+
+### Zu beachten
+
+* **`before...` oder `after...`:** Ein Eintrag aus einer `before...`-Methode belegt den Versuch, nicht
+  den Erfolg. Soll nur nach erfolgreichem Speichern protokolliert werden, gehört der Aufruf in eine
+  `after...`-Methode.
+* **Abgelehnte Eingaben** lassen sich protokollieren, wenn der Aufruf **vor** `self error:` steht.
+* **Zahlen und Objekte:** `ApplicationLog info: 9.5` und `ApplicationLog info: ctx payload` sind erlaubt,
+  Objekte erscheinen als JSON. Mit `,` lassen sich aber nur Texte verketten; `'Menge: ', 3` bricht ab.
+* **Löschen:** `afterDelete:` läuft für einen aktiven Satz zweimal, weil der Server auch dessen Entwurf
+  löscht. Unterscheiden lässt sich das mit `ctx payload at: 'IsActiveEntity'`.
+* **`Transcript show:` und `Transcript showCr:`** funktionieren ebenfalls und entsprechen
+  `ApplicationLog info:`. Jeder Aufruf erzeugt einen eigenen Eintrag.
+* **Log-Stufe:** Mit `RUST_LOG=warn` werden Einträge der Stufe `INFO` unterdrückt.
+  `RUST_LOG=warn,smalltalk_hooks=info` lässt sie durch.
+* **Kein dauerhaftes Protokoll:** Die Liste unter `/status/logs` ist nach einem Neustart leer.
+* **Datenschutz:** IDs statt Namen, E-Mail-Adressen oder ganzer Datensätze protokollieren.
+  `ctx payload` nur zur Fehlersuche ausgeben.
+
+## 4. Wert prüfen und Fehlermeldung ausgeben
+
+### Aufgabe
+
+Ungültige Eingaben sollen abgelehnt werden, und der Benutzer soll erfahren, warum.
+
+### Lösung
+
+`self error: 'Text'` bricht die Operation ab. Es wird nichts gespeichert, und der Text geht als
+Fehlermeldung an die Oberfläche. Entscheidend ist der Zeitpunkt der Prüfung:
+
+* **Bei der Eingabe** (`beforePatch:`) prüft man, was für sich allein falsch ist, etwa eine Menge
+  unter 1.
+* **Beim Sichern** (`beforeDraftActivate:`) prüft man Pflichtfelder und alles, was vom Zusammenspiel
+  mehrerer Felder abhängt. Während der Eingabe ist ein Entwurf naturgemäß noch unvollständig.
+
+Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+
+```smalltalk
+AppEntity subclass: OfferSet [
+
+    beforeCreate: ctx [
+        self pruefeMenge: ctx.
+        ^ctx
+    ]
+
+    beforePatch: ctx [
+        self pruefeMenge: ctx.
+        ^ctx
+    ]
+
+    beforeDraftActivate: ctx [
+        | angebot |
+        angebot := ctx current at: 'draft'.
+        self pruefePflichtfelder: angebot.
+        self pruefeEmail: (angebot at: 'email').
+        ^ctx
+    ]
+
+    "Wertebereich: nur prüfen, wenn eine Menge eingegeben wurde"
+    pruefeMenge: ctx [
+        | menge |
+        menge := self zahl: (ctx payload at: 'quantity').
+        menge = nil ifTrue: [^self].
+        menge < 1 ifTrue: [self error: 'Die Menge muss mindestens 1 sein'].
+        ^self
+    ]
+
+    "Alle fehlenden Felder sammeln und in einer Meldung nennen"
+    pruefePflichtfelder: angebot [
+        | fehlend |
+        fehlend := ''.
+        (self istLeer: (angebot at: 'title'))
+            ifTrue: [fehlend := fehlend, ' Titel'].
+        (self istLeer: (angebot at: 'customer'))
+            ifTrue: [fehlend := fehlend, ' Kunde'].
+        fehlend = '' ifFalse: [self error: 'Bitte ausfüllen -', fehlend].
+        ^self
+    ]
+
+    "Einfache Formatprüfung: genau ein @, leere Adresse ist erlaubt"
+    pruefeEmail: email [
+        (self istLeer: email) ifTrue: [^self].
+        (email occurrencesOf: $@) = 1
+            ifFalse: [self error: 'E-Mail-Adresse "', email, '" ist ungültig'].
+        ^self
+    ]
+]
+```
+
+### Ergebnis
+
+Der Server antwortet mit HTTP-Status 409 und dem Text aus dem Skript:
+
+```json
+{ "error": { "code": "Conflict", "message": "Die Menge muss mindestens 1 sein" } }
+```
+
+### Weitere Prüfungen als Vorlage
+
+```smalltalk
+"Nur bestimmte Werte erlauben"
+(#('Nord' 'Süd') includes: region)
+    ifFalse: [self error: 'Region muss Nord oder Süd sein'].
+
+"Höchstlänge"
+titel size > 80
+    ifTrue: [self error: 'Der Titel darf höchstens 80 Zeichen haben'].
+
+"Bereich"
+(menge between: 1 and: 1000)
+    ifFalse: [self error: 'Die Menge muss zwischen 1 und 1000 liegen'].
+
+"Anfang eines Textes"
+(website startsWith: 'https://')
+    ifFalse: [self error: 'Die Adresse muss mit https:// beginnen'].
+```
+
+`region`, `titel`, `menge` und `website` sind lokale Variablen, die vorher gelesen und auf `nil`
+geprüft wurden.
+
+### Zu beachten
+
+* **Auf `nil` mit `= nil` prüfen, nicht mit `isNil`.** `nil isNil` liefert in dieser Umgebung
+  `false`; eine solche Prüfung greift nie (siehe Abschnitt 7).
+* **Vor jedem Vergleich auf `nil` prüfen.** `nil < 1` bricht mit einer technischen Meldung ab, die
+  der Benutzer dann sieht.
+* **Die erste Meldung gewinnt.** `self error:` beendet die Verarbeitung sofort. Sollen mehrere
+  Probleme zugleich gemeldet werden, sammelt man sie wie in `pruefePflichtfelder:`.
+* **Zahlen lassen sich nicht direkt in den Text einbauen.** `'Menge: ', 3` und `3 printString`
+  funktionieren nicht. Grenzwerte gehören als fester Text in die Meldung.
+* **Meldungen einzeilig halten.** Der Server übernimmt nur die erste Zeile.
+
+## 5. Werte auf Basis anderer Werte ergänzen
+
+### Aufgabe
+
+Der Server soll Felder selbst füllen. Drei Fälle kommen häufig vor:
+
+| Fall | Beispiel | Verhalten |
+|---|---|---|
+| Vorschlagswert | Titel aus dem Kunden | nur füllen, wenn das Feld leer ist |
+| Nachschlagen | Region aus der Stadt | bei jeder Änderung der Stadt neu setzen |
+| Berechnen | Gesamt aus Menge und Einzelpreis | bei jeder Änderung einer der Quellen neu berechnen |
+
+### Lösung
+
+Ergänzt wird in `beforeCreate:` und `beforePatch:`. Alles, was dort in den Payload geschrieben wird,
+speichert der Server mit. Jede Ergänzung folgt demselben Ablauf:
+
+1. Hat sich eine Quelle geändert? Falls nein, nichts tun. Das prüft `hat:in:`.
+2. Alle Quellwerte lesen, auch die nicht geänderten. Das übernimmt `wert:in:`.
+3. Das Ergebnis mit `ctx payload at: ... put: ...` setzen.
+
+Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+
+```smalltalk
+AppEntity subclass: OfferSet [
+
+    beforeCreate: ctx [
+        self ergaenze: ctx.
+        ^ctx
+    ]
+
+    beforePatch: ctx [
+        self ergaenze: ctx.
+        ^ctx
+    ]
+
+    ergaenze: ctx [
+        self ergaenzeTitel: ctx.
+        self ergaenzeRegion: ctx.
+        self berechneGesamt: ctx.
+        ^self
+    ]
+
+    "Vorschlagswert: vorhandenen Titel nicht überschreiben"
+    ergaenzeTitel: ctx [
+        | kunde |
+        (self hat: 'customer' in: ctx payload) ifFalse: [^self].
+        (self istLeer: (self wert: 'title' in: ctx)) ifFalse: [^self].
+        kunde := ctx payload at: 'customer'.
+        (self istLeer: kunde) ifTrue: [^self].
+        ctx payload at: 'title' put: 'Angebot für ', kunde.
+        ^self
+    ]
+
+    "Nachschlagen: unbekannte Stadt leert die Region"
+    ergaenzeRegion: ctx [
+        (self hat: 'city' in: ctx payload) ifFalse: [^self].
+        ctx payload
+            at: 'region'
+            put: (self regionen at: (ctx payload at: 'city')).
+        ^self
+    ]
+
+    regionen [
+        | tabelle |
+        tabelle := PjlJsonObject basicNew.
+        tabelle initialize.
+        tabelle at: 'Hamburg' put: 'Nord'.
+        tabelle at: 'Hannover' put: 'Nord'.
+        tabelle at: 'München' put: 'Süd'.
+        ^tabelle
+    ]
+
+    "Berechnen: fehlt eine Quelle, wird das Ergebnis geleert"
+    berechneGesamt: ctx [
+        | menge preis |
+        ((self hat: 'quantity' in: ctx payload)
+            or: [self hat: 'unit_price' in: ctx payload]) ifFalse: [^self].
+        menge := self zahl: (self wert: 'quantity' in: ctx).
+        preis := self zahl: (self wert: 'unit_price' in: ctx).
+        (menge = nil or: [preis = nil])
+            ifTrue: [ctx payload at: 'total' put: nil]
+            ifFalse: [ctx payload at: 'total' put: menge * preis].
+        ^self
+    ]
+]
+```
+
+### Ergebnis
+
+| Eingabe | Gespeichert wird zusätzlich |
+|---|---|
+| `customer` = `Muster GmbH` | `title` = `Angebot für Muster GmbH` |
+| `city` = `München` | `region` = `Süd` |
+| `city` = `Köln` (nicht in der Tabelle) | `region` = leer |
+| `quantity` = 3, danach `unit_price` = 9.5 | `total` = 28.5 |
+| `quantity` geleert | `total` = leer |
+
+### Ergänzte Werte sofort anzeigen
+
+Der Server speichert die ergänzten Werte, die Oberfläche lädt sie aber nicht von selbst nach. Dazu
+bekommt jedes **Quellfeld** in der `ddic.json` einen Eintrag `side_effects` mit den Zielfeldern:
+
+```json
+{ "Atom": { "name": "customer",   "side_effects": ["title"],  "...": "..." } },
+{ "Atom": { "name": "city",       "side_effects": ["region"], "...": "..." } },
+{ "Atom": { "name": "quantity",   "side_effects": ["total"],  "...": "..." } },
+{ "Atom": { "name": "unit_price", "side_effects": ["total"],  "...": "..." } }
+```
+
+`"...": "..."` steht für die übrigen Angaben des Feldes. Änderungen an der `ddic.json` wirken erst
+nach einem Neustart des Servers.
+
+### Zu beachten
+
+* **Nicht in `beforeDraftActivate:` ergänzen.** Der Payload enthält dort nur den Schlüssel, die
+  Ergänzung ginge verloren.
+* **Nicht nur den Payload lesen.** Wird allein der Preis geändert, fehlt die Menge im Payload.
+  `wert:in:` holt sie aus dem gespeicherten Satz.
+* **Division ganzer Zahlen schneidet ab:** `7 / 2` ergibt `3`. Mit `7 * 1.0 / 2` erhält man `3.5`.
+* **Runden ist nicht verfügbar.** `rounded`, `truncated` und `roundTo:` schlagen bei Kommazahlen fehl.
+  Kommazahlen können außerdem kleine Abweichungen haben: `0.1 + 0.2` ergibt `0.30000000000000004`.
+  Für centgenaue Beträge besser mit ganzen Cent-Beträgen rechnen.
+
+## 6. Alles zusammen
+
+Dieses Skript verbindet die drei Lösungen. Es setzt `00_Basis.st` aus Abschnitt 2 voraus. Die
+Reihenfolge ist wichtig: erst prüfen, dann ergänzen.
+
+Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+
+```smalltalk
+AppEntity subclass: OfferSet [
+
+    "--- Ereignisse ---"
+
+    beforeCreate: ctx [
+        self pruefeMenge: ctx.
+        self ergaenzeRegion: ctx.
+        self berechneGesamt: ctx.
+        ^ctx
+    ]
+
+    beforePatch: ctx [
+        self pruefeMenge: ctx.
+        self ergaenzeRegion: ctx.
+        self berechneGesamt: ctx.
+        ^ctx
+    ]
+
+    beforeDraftActivate: ctx [
+        self pruefeKunde: (ctx current at: 'draft').
+        ^ctx
+    ]
+
+    afterDraftActivate: ctx [
+        ApplicationLog info: 'Aktiviert: ', (ctx payload at: 'ID').
+        ^ctx
+    ]
+
+    "--- Prüfungen ---"
+
+    pruefeMenge: ctx [
+        | menge |
+        menge := self zahl: (ctx payload at: 'quantity').
+        menge = nil ifTrue: [^self].
+        menge < 1 ifTrue: [self error: 'Die Menge muss mindestens 1 sein'].
+        ^self
+    ]
+
+    pruefeKunde: angebot [
+        (self istLeer: (angebot at: 'customer'))
+            ifTrue: [self error: 'Bitte einen Kunden angeben'].
+        ^self
+    ]
+
+    "--- Ergänzungen ---"
+
+    ergaenzeRegion: ctx [
+        | region |
+        (self hat: 'city' in: ctx payload) ifFalse: [^self].
+        region := self regionen at: (ctx payload at: 'city').
+        region = nil ifTrue: [ApplicationLog warning: 'Stadt ohne Region'].
+        ctx payload at: 'region' put: region.
+        ^self
+    ]
+
+    regionen [
+        | tabelle |
+        tabelle := PjlJsonObject basicNew.
+        tabelle initialize.
+        tabelle at: 'Hamburg' put: 'Nord'.
+        tabelle at: 'Hannover' put: 'Nord'.
+        tabelle at: 'München' put: 'Süd'.
+        ^tabelle
+    ]
+
+    berechneGesamt: ctx [
+        | menge preis |
+        ((self hat: 'quantity' in: ctx payload)
+            or: [self hat: 'unit_price' in: ctx payload]) ifFalse: [^self].
+        menge := self zahl: (self wert: 'quantity' in: ctx).
+        preis := self zahl: (self wert: 'unit_price' in: ctx).
+        (menge = nil or: [preis = nil])
+            ifTrue: [ctx payload at: 'total' put: nil]
+            ifFalse: [ctx payload at: 'total' put: menge * preis].
+        ^self
+    ]
+]
+```
+
+## 7. Stolperfallen der Smalltalk-Umgebung
+
+Der eingebaute Interpreter bietet nur einen Teil der üblichen Smalltalk-Klassen. Methoden aus einem
+Lehrbuch oder aus `smalltalk-hooks/resources/` funktionieren deshalb nicht immer.
+
+| Nicht verwenden | Verhalten | Stattdessen |
+|---|---|---|
+| `x isNil`, `x notNil` | für `nil` falsches Ergebnis, **ohne Fehlermeldung** | `x = nil`, `x ~= nil` |
+| `x ifNotNil: [...]` | Fehler | `x = nil ifFalse: [...]` |
+| `PjlJsonObject new` | Fehler | `PjlJsonObject basicNew`, danach `initialize` |
+| `3 printString`, `3 asString` | Fehler | fester Text; im Log `ApplicationLog info: 3` |
+| `'12' asNumber` | Fehler | `self zahl: '12'` |
+| `asUppercase`, `asLowercase`, `trimSeparators` | Fehler | Logik des Sets in Rhai |
+| `[...] on: Error do: [...]` | Fehler | Werte vorher prüfen |
+| `Date today`, `DateTime now` | Fehler | kein Ersatz in Smalltalk |
+| `x displayNl`, `x printNl` | Fehler | `ApplicationLog info: x` (Abschnitt 3) |
+
+Bewährt haben sich dagegen `,` zum Verketten, `size`, `=`, `~=`, `copyFrom:to:`, `startsWith:`,
+`endsWith:`, `indexOf:`, `occurrencesOf:`, `includes:`, `between:and:`, `max:`, `do:`, `select:`,
+`collect:` und `inject:into:`.
+
+**Endlosschleifen:** Für Smalltalk-Skripte gibt es kein Zeitlimit. Eine Schleife ohne Ende blockiert
+die Anfrage dauerhaft.
+
+## 8. Testen und Fehler finden
+
+1. Skript speichern. Der Server lädt geänderte `.st`-Dateien automatisch neu.
+2. Status abfragen: `curl http://<server>/status`. Unter `smalltalk` steht, welche Skripte geladen
+   sind (`sets`) und welche Fehler es gibt (`errors`).
+3. Eingabe in der App ausführen und Ergebnis oder Fehlermeldung prüfen.
+4. Bei Bedarf das Log ansehen: `curl "http://<server>/status/logs?limit=50"`.
+
+| Beobachtung | Wahrscheinliche Ursache |
+|---|---|
+| Änderung wirkt nicht | Syntaxfehler: Beim Nachladen bleibt die vorherige Version **aller** Smalltalk-Skripte aktiv. `errors` im Status prüfen. |
+| Nach dem Start läuft kein Smalltalk-Skript | Eine fehlerhafte Datei verhindert beim Start das Laden **aller** Smalltalk-Skripte. |
+| Methode wird nie aufgerufen | Dateiname, Klassenname oder Methodenname weicht ab. Auf den Doppelpunkt achten: `beforePatch:`. |
+| `... does not understand #...` | Methode gibt es in dieser Umgebung nicht, oder der Empfänger ist `nil`. |
+| `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | `^ctx` am Ende der Ereignismethode fehlt, oder im Payload steht ein nicht speicherbarer Wert. |
+| Ergänzter Wert erscheint erst nach dem Neuladen | `side_effects` am Quellfeld fehlt (Abschnitt 5). |

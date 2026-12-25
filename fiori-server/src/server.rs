@@ -71,8 +71,13 @@ pub async fn run_with(
             let path = dir.fs_dir.as_ref().expect("Smalltalk scripts require a filesystem source");
             let hooks = smalltalk_hooks::SmalltalkHooks::load(path)
                 .with_context(|| format!("cannot load Smalltalk scripts '{}'", dir.label))?;
+            // Wie in `AppState::new`: Der Designer arbeitet ohne Entwuerfe.
+            let mut script_ddic = base.clone();
+            if config.designer {
+                script_ddic.disable_drafts();
+            }
             let smalltalk_extension =
-                crate::smalltalk::SmalltalkExtension::new(hooks).with_actions(&base)?;
+                crate::smalltalk::SmalltalkExtension::new(hooks).with_actions(&script_ddic)?;
             for action in smalltalk_extension.actions() {
                 anyhow::ensure!(
                     crate::extension::find_action(&extensions, &action.set, &action.name).is_none(),
@@ -514,14 +519,10 @@ pub(crate) fn wrap_store(
     store: Arc<dyn DraftDataStore>,
     extensions: &crate::extension::Extensions,
 ) -> anyhow::Result<Arc<dyn DraftDataStore>> {
-    let mut store = store;
     // Erweiterungs-Hooks: der zuletzt umhuellende Hook sieht den Request zuerst.
     // Damit `before` in Registrierungsreihenfolge laeuft, wird rueckwaerts gewickelt.
     let hooks: Vec<_> = extensions.iter().flat_map(|ext| ext.hooks()).collect();
-    for hook in hooks.into_iter().rev() {
-        store = Extender::new(store, hook)?;
-    }
-    Ok(store)
+    Ok(Extender::chain(store, hooks.into_iter().rev()))
 }
 
 fn router(

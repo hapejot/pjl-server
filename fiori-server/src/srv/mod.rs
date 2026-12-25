@@ -6,7 +6,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use data_store::{DataRecord, EntityKey, StoreError};
+use data_store::{DataRecord, DraftDataStore, EntityKey, StoreError};
 use odata::{
     path::{PathSegment, parse_odata_path},
     query::{BinOp, ExpandItem, Expr, ODataQuery, OrderByItem, SortDirection},
@@ -1780,8 +1780,16 @@ async fn draft_action(
                 .draft_edit(set, key)
                 .await
                 .map_err(ODataError::from_store)?;
-            for (child_set, foreign_key) in owned_children_of(state, set) {
-                for child in children_of(state, &child_set, &foreign_key, &key.id).await? {
+            for (child_set, foreign_key) in owned_children_of(&state.ddic(), set) {
+                let children = children_of(
+                    state.store.as_ref(),
+                    &child_set,
+                    &foreign_key,
+                    &key.id,
+                )
+                .await
+                .map_err(ODataError::from_store)?;
+                for child in children {
                     if child.is_active_entity() {
                         state
                             .store
@@ -1886,8 +1894,7 @@ async fn create_in_navigation(
 }
 
 /// Zielset und FK-Feld aller Compositions unterhalb von `set`.
-fn owned_children_of(state: &AppState, set: &str) -> Vec<(String, String)> {
-    let ddic = state.ddic();
+fn owned_children_of(ddic: &DataDictionary, set: &str) -> Vec<(String, String)> {
     let Some(parent) = ddic.active_entity_by_setname(set) else {
         return vec![];
     };
@@ -1903,17 +1910,13 @@ fn owned_children_of(state: &AppState, set: &str) -> Vec<(String, String)> {
 }
 
 async fn children_of(
-    state: &AppState,
+    store: &dyn DraftDataStore,
     set: &str,
     foreign_key: &str,
     parent: &data_store::key::KeyValue,
-) -> Result<Vec<DataRecord>, ODataError> {
+) -> Result<Vec<DataRecord>, StoreError> {
     let query = ODataQuery::new().filter(parent.equals_filter(foreign_key));
-    state
-        .store
-        .get_collection(set, &query)
-        .await
-        .map_err(ODataError::from_store)
+    store.get_collection(set, &query).await
 }
 
 async fn patch_handler(
@@ -1991,46 +1994,42 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
             "'{suffix}' cannot be deleted"
         )));
     }
-    let Cursor::Entity { spec, set, record } = resolved.cursor else {
+    let Cursor::Entity { set, record, .. } = resolved.cursor else {
         return Err(ODataError::bad_request(
             "DELETE requires a single entity addressed by key",
         ));
     };
+    delete_record(
+        state.store.as_ref(),
+        &state.ddic(),
+        &set,
+        &EntityKey::from(&*record),
+    )
+    .await
+    .map_err(ODataError::from_store)
+}
 
-    let key = EntityKey::from(&*record);
-    delete_owned_children(state, &set, &key).await?;
-    if !spec.draft_enabled() {
-        return state
-            .store
-            .delete_entity_tree_only(&set, &key)
-            .await
-            .map_err(ODataError::from_store);
-    }
-
+/// Loescht einen Datensatz samt seinen Kindern. `ddic` ist das aktivierte Dictionary.
+pub(crate) async fn delete_record(
+    store: &dyn DraftDataStore,
+    ddic: &DataDictionary,
+    set: &str,
+    key: &EntityKey,
+) -> Result<(), StoreError> {
+    delete_owned_children(store, ddic, set, key).await?;
+    let draft_enabled = ddic
+        .active_entity_by_setname(set)
+        .is_some_and(|entity| entity.draft_enabled());
     // If deleting a draft, don't also delete active sibling (discard only the draft)
     // If deleting an active, also delete its draft sibling (cleanup both versions)
-    if !key.is_active_entity {
-        state
-            .store
-            .delete_entity_tree_only(&set, &key)
-            .await
-            .map_err(ODataError::from_store)?;
-    } else {
-        state
-            .store
-            .delete_entity(&set, &key)
-            .await
-            .map_err(ODataError::from_store)?;
-        // Mit dem aktiven Satz verschwindet auch ein noch offener Draft.
-        // The store doesn't automatically delete the draft when deleting an active,
-        // so we need to do it explicitly in fiori-server.
-        state
-            .store
-            .delete_entity_tree_only(&set, &key.sibling())
-            .await
-            .map_err(ODataError::from_store)?;
+    if !draft_enabled || !key.is_active_entity {
+        return store.delete_entity_tree_only(set, key).await;
     }
-    Ok(())
+    store.delete_entity(set, key).await?;
+    // Mit dem aktiven Satz verschwindet auch ein noch offener Draft.
+    // The store doesn't automatically delete the draft when deleting an active,
+    // so we need to do it explicitly in fiori-server.
+    store.delete_entity_tree_only(set, &key.sibling()).await
 }
 
 /// Kinder einer Composition mitloeschen. Wird nur der Draft verworfen, bleiben
@@ -2043,26 +2042,20 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
 /// When deleting an active parent:
 /// - Delete both draft and active children
 async fn delete_owned_children(
-    state: &AppState,
+    store: &dyn DraftDataStore,
+    ddic: &DataDictionary,
     set: &str,
     parent: &EntityKey,
-) -> Result<(), ODataError> {
-    for (child_set, foreign_key) in owned_children_of(state, set) {
-        for child in children_of(state, &child_set, &foreign_key, &parent.id).await? {
+) -> Result<(), StoreError> {
+    for (child_set, foreign_key) in owned_children_of(ddic, set) {
+        for child in children_of(store, &child_set, &foreign_key, &parent.id).await? {
+            let child_key = EntityKey::from(&child);
             if !parent.is_active_entity && !child.is_active_entity() {
                 // Parent is draft, child is also draft: delete it WITHOUT deleting active sibling
-                state
-                    .store
-                    .delete_entity_tree_only(&child_set, &EntityKey::from(&child))
-                    .await
-                    .map_err(ODataError::from_store)?;
+                store.delete_entity_tree_only(&child_set, &child_key).await?;
             } else if parent.is_active_entity {
                 // Parent is active: delete all children (will also delete active siblings if draft)
-                state
-                    .store
-                    .delete_entity(&child_set, &EntityKey::from(&child))
-                    .await
-                    .map_err(ODataError::from_store)?;
+                store.delete_entity(&child_set, &child_key).await?;
             }
             // else: parent is draft and child is active - skip deletion (keep active children)
         }

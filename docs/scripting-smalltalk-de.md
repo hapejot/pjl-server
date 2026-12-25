@@ -622,6 +622,24 @@ Bewährt haben sich dagegen `,` zum Verketten, `size`, `=`, `~=`, `copyFrom:to:`
 `endsWith:`, `indexOf:`, `occurrencesOf:`, `includes:`, `between:and:`, `max:`, `do:`, `select:`,
 `collect:` und `inject:into:`.
 
+**Blöcke** können bis zu vier Parameter haben. Eigene Methoden rufen sie mit `value:value:value:` auf,
+das Gegenstück zu `[:name :wert :herkunft | ...]`.
+
+**Schleifen ohne feste Anzahl** gehen mit `whileTrue:` oder mit `repeat`. `repeat` endet nur durch ein
+`^` im Block, und das verlässt die ganze Methode:
+
+```smalltalk
+"Der erste freie Name: 'Angebot', 'Angebot 2', 'Angebot 3' ..."
+freeName: wunsch in: vergeben [
+    | name nummer |
+    name := wunsch.
+    nummer := 1.
+    [(vergeben includes: name) ifFalse: [^name].
+     nummer := nummer + 1.
+     name := wunsch , ' ' , nummer printString] repeat
+]
+```
+
 **Endlosschleifen und endlose Rekursion** bricht der Server ab. Je Aufruf sind etwa 5 Millionen
 Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufrufe. Auch Blöcke wie in
 `ifTrue: [...]` zählen als Aufruf. Die Meldung enthält `Skript abgebrochen, zu viele ...`.
@@ -659,6 +677,7 @@ Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufru
 | `'  a b ' trimSeparators` | `'a b'` |
 | `'Hannover' includesSubstring: 'nov'` | `true` |
 | `'a/b//c' substrings: '/'` | Array mit `'a'`, `'b'`, `'c'`; leere Teile entfallen |
+| `'{a}-{a}' copyReplaceAll: '{a}' with: 'x'` | `'x-x'`; ersetzt alle Vorkommen, der Ausgangstext bleibt unverändert |
 | `'9.5' asNumber`, `'12' asInteger` | `9.5`, `12`; `nil`, wenn der Text keine Zahl ist |
 | `3 printString`, `28.5 printString` | `'3'`, `'28.5'` |
 

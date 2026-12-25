@@ -39,17 +39,7 @@ PjlEntity subclass: SitePattern [
         (self title isNil or: [self title trimSeparators isEmpty]) ifTrue: [^nil].
         text := self title.
         values do: [:pair |
-            text := self replace: '{' , (pair at: 1) , '}' in: text with: (pair at: 2)
-        ].
-        ^text
-    ]
-
-    "Ersetzt das erste Vorkommen."
-    replace: part in: text with: value [
-        1 to: text size - part size + 1 do: [:start |
-            (text copyFrom: start to: start + part size - 1) = part ifTrue: [
-                ^(text copyFrom: 1 to: start - 1) , value
-                    , (text copyFrom: start + part size to: text size)]
+            text := text copyReplaceAll: '{' , (pair at: 1) , '}' with: (pair at: 2)
         ].
         ^text
     ]

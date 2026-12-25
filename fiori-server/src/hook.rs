@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -163,6 +163,8 @@ pub struct Extender {
     inner: Arc<dyn DraftDataStore>,
     hook: Arc<dyn Hook>,
     navigation: Navigation,
+    /// Aeusserster Store der Hook-Kette, siehe [`Extender::outermost`].
+    outermost: Arc<OnceLock<Weak<dyn DraftDataStore>>>,
 }
 
 impl Extender {
@@ -237,7 +239,33 @@ impl Extender {
             inner,
             hook,
             navigation: Navigation::default(),
+            outermost: Arc::default(),
         }
+    }
+
+    /// Legt mehrere Hooks um den Store, der erste liegt innen.
+    pub fn chain(
+        inner: Arc<dyn DraftDataStore>,
+        hooks: impl IntoIterator<Item = Arc<dyn Hook>>,
+    ) -> Arc<dyn DraftDataStore> {
+        let outermost = Arc::new(OnceLock::new());
+        let store = hooks.into_iter().fold(inner, |inner, hook| {
+            let mut extender = Extender::build(inner, hook);
+            extender.outermost = outermost.clone();
+            Arc::new(extender)
+        });
+        // Schwache Referenz, sonst hielte sich die Kette selbst am Leben.
+        let _ = outermost.set(Arc::downgrade(&store));
+        store
+    }
+
+    /// Store mit allen Hooks der Kette, fuer Zugriffe wie von aussen. Ohne
+    /// [`Extender::chain`] dieser Extender.
+    pub(crate) fn outermost(&self) -> Arc<dyn DraftDataStore> {
+        self.outermost
+            .get()
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| Arc::new(self.clone()))
     }
 
     /// Darunterliegender Store (ohne diesen Hook). Fuer Hooks, die selbst lesen

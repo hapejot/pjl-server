@@ -7,17 +7,23 @@ use data_store::{DataRecord, EntityKey, StoreError};
 use odata::query::ODataQuery;
 use serde_json::{Value, json};
 use smalltalk_hooks::{SmalltalkError, SmalltalkHooks};
+use spec::data_dictionary::DataDictionary;
 use tracing::trace;
 
 use crate::extension::{
     ActionError, ActionHandler, BoundAction, Extension, HeaderButton, script_entity,
 };
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
+use crate::script_store::StoreAccess;
 
 /// Skripte laufen synchron. Der Server-Thread gibt seine uebrigen Aufgaben vorher ab, damit
 /// ein langsames Skript keine anderen Anfragen aufhaelt.
-fn run_script<T>(script: impl FnOnce() -> T) -> T {
+fn run_script<T>(access: Option<StoreAccess>, script: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
+    let script = || match access {
+        Some(access) => smalltalk_hooks::with_store(Arc::new(access), script),
+        None => script(),
+    };
     match Handle::try_current().map(|handle| handle.runtime_flavor()) {
         Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(script),
         _ => script(),
@@ -76,19 +82,34 @@ fn record_from_value(value: &Value) -> Result<DataRecord, HookError> {
     Ok(DataRecord::from_json(value)?)
 }
 
-pub struct SmalltalkHook(pub Arc<SmalltalkHooks>);
+pub struct SmalltalkHook {
+    hooks: Arc<SmalltalkHooks>,
+    ddic: Arc<DataDictionary>,
+}
+
+impl SmalltalkHook {
+    fn run<T>(&self, store: &Extender, script: impl FnOnce() -> T) -> T {
+        run_script(
+            StoreAccess::new(store.outermost(), self.ddic.clone()),
+            script,
+        )
+    }
+}
 
 #[async_trait::async_trait]
 impl Hook for SmalltalkHook {
     async fn before(
         &self,
-        _store: &Extender,
+        store: &Extender,
         set_name: &str,
         op: Operation,
         value: &mut Value,
     ) -> Result<(), HookError> {
-        run_script(|| self.0.before(script_entity(set_name), op_name(op), value))
-            .map_err(script_err)
+        self.run(store, || {
+            self.hooks
+                .before(script_entity(set_name), op_name(op), value)
+        })
+        .map_err(script_err)
     }
 
     async fn before_with_current(
@@ -104,16 +125,17 @@ impl Hook for SmalltalkHook {
             "active": current.active.as_ref().map(record_to_value).transpose()?,
             "draft": current.draft.as_ref().map(record_to_value).transpose()?,
         });
-        let patch = run_script(|| {
-            self.0.before_operation(
-                script_entity(set_name),
-                op_name(op),
-                value,
-                key.map(key_value),
-                Some(&current),
-            )
-        })
-        .map_err(script_err)?;
+        let patch = self
+            .run(store, || {
+                self.hooks.before_operation(
+                    script_entity(set_name),
+                    op_name(op),
+                    value,
+                    key.map(key_value),
+                    Some(&current),
+                )
+            })
+            .map_err(script_err)?;
         // Der Payload enthaelt hier nur den Schluessel. Aenderungen am Datensatz muessen
         // deshalb im Entwurf stehen, bevor der Store ihn aktiviert.
         if let (Some(patch), Some(key)) = (patch, key) {
@@ -125,21 +147,21 @@ impl Hook for SmalltalkHook {
 
     async fn after(
         &self,
-        _store: &Extender,
+        store: &Extender,
         set_name: &str,
         op: Operation,
         value: &mut DataRecord,
     ) -> Result<(), HookError> {
         let mut payload = record_to_value(value)?;
         if op == Operation::Read {
-            run_script(|| {
-                self.0
+            self.run(store, || {
+                self.hooks
                     .after_read(script_entity(set_name), "entity", None, None, &mut payload)
             })
             .map_err(script_err)?;
         } else {
-            run_script(|| {
-                self.0
+            self.run(store, || {
+                self.hooks
                     .after(script_entity(set_name), op_name(op), &mut payload)
             })
             .map_err(script_err)?;
@@ -150,15 +172,15 @@ impl Hook for SmalltalkHook {
 
     async fn before_read(
         &self,
-        _store: &Extender,
+        store: &Extender,
         set_name: &str,
         key: Option<&EntityKey>,
         query: &mut ODataQuery,
     ) -> Result<(), HookError> {
         let mut value = serde_json::to_value(&*query)
             .map_err(|error| HookError::Store(StoreError::Serialize(error.to_string())))?;
-        run_script(|| {
-            self.0
+        self.run(store, || {
+            self.hooks
                 .before_read(script_entity(set_name), key.map(key_value), &mut value)
         })
         .map_err(script_err)?;
@@ -169,7 +191,7 @@ impl Hook for SmalltalkHook {
 
     async fn after_read_list(
         &self,
-        _store: &Extender,
+        store: &Extender,
         set_name: &str,
         records: &mut Vec<DataRecord>,
     ) -> Result<(), HookError> {
@@ -179,8 +201,8 @@ impl Hook for SmalltalkHook {
                 .map(record_to_value)
                 .collect::<Result<Vec<_>, _>>()?,
         );
-        run_script(|| {
-            self.0
+        self.run(store, || {
+            self.hooks
                 .after_read(script_entity(set_name), "list", None, None, &mut payload)
         })
         .map_err(script_err)?;
@@ -196,14 +218,14 @@ impl Hook for SmalltalkHook {
 
     async fn after_property(
         &self,
-        _store: &Extender,
+        store: &Extender,
         set_name: &str,
         key: &EntityKey,
         property: &str,
         value: &mut Value,
     ) -> Result<(), HookError> {
-        run_script(|| {
-            self.0.after_read(
+        self.run(store, || {
+            self.hooks.after_read(
                 script_entity(set_name),
                 "property",
                 Some(key_value(key)),
@@ -216,7 +238,7 @@ impl Hook for SmalltalkHook {
 }
 
 /// Spaltennamen je Entitaet; Beziehungen erscheinen im Datensatz als `<name>_ID`.
-fn field_names(ddic: &spec::data_dictionary::DataDictionary) -> BTreeMap<String, Vec<String>> {
+fn field_names(ddic: &DataDictionary) -> BTreeMap<String, Vec<String>> {
     ddic.entities()
         .iter()
         .map(|entity| {
@@ -235,6 +257,8 @@ fn field_names(ddic: &spec::data_dictionary::DataDictionary) -> BTreeMap<String,
 
 pub struct SmalltalkExtension {
     hooks: Arc<SmalltalkHooks>,
+    /// Aktiviertes Dictionary fuer den Datenzugriff der Skripte.
+    ddic: Arc<DataDictionary>,
     actions: Vec<BoundAction>,
 }
 
@@ -242,15 +266,16 @@ impl SmalltalkExtension {
     pub fn new(hooks: SmalltalkHooks) -> Self {
         Self {
             hooks: Arc::new(hooks),
+            ddic: Arc::default(),
             actions: Vec::new(),
         }
     }
 
-    pub fn with_actions(
-        mut self,
-        ddic: &spec::data_dictionary::DataDictionary,
-    ) -> anyhow::Result<Self> {
+    pub fn with_actions(mut self, ddic: &DataDictionary) -> anyhow::Result<Self> {
         self.hooks.set_fields(field_names(ddic))?;
+        let mut active = ddic.clone();
+        active.activate();
+        self.ddic = Arc::new(active);
         for entity in ddic.entities() {
             let mut names = std::collections::HashSet::new();
             for action in entity.actions() {
@@ -343,7 +368,8 @@ impl ActionHandler for SmalltalkAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
-        let patch = run_script(|| {
+        let access = StoreAccess::new(state.store.clone(), ddic.clone());
+        let patch = run_script(access, || {
             self.hooks
                 .action(script_entity(&self.set), &self.name, record)
         })
@@ -364,7 +390,10 @@ impl Extension for SmalltalkExtension {
     }
 
     fn hooks(&self) -> Vec<Arc<dyn Hook>> {
-        vec![Arc::new(SmalltalkHook(self.hooks.clone()))]
+        vec![Arc::new(SmalltalkHook {
+            hooks: self.hooks.clone(),
+            ddic: self.ddic.clone(),
+        })]
     }
 
     fn status(&self) -> Option<(String, Value)> {

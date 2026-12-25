@@ -22,7 +22,8 @@ Dieses Dokument zeigt fertige Lösungen für drei Aufgaben:
 
 Die Abschnitte 1 und 2 enthalten die Grundlagen, auf denen alle Lösungen aufbauen. Abschnitt 6
 führt alles in einem Skript zusammen, Abschnitt 7 listet die Stolperfallen der Smalltalk-Umgebung.
-Abschnitt 9 beschreibt die Funktionen für Texte, Zahlen und URLs.
+Abschnitt 9 beschreibt die Funktionen für Texte, Zahlen und URLs, Abschnitt 10 den Zugriff auf
+andere Datensätze.
 Den allgemeinen Überblick über Skripte und Aktionen gibt `customizing-de.md`, Abschnitt 11.
 
 Alle Beispiele verwenden die Entität `Offer` (Angebot) mit diesen Feldern:
@@ -638,6 +639,8 @@ Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufru
 | `... does not understand #...` | Methode gibt es in dieser Umgebung nicht, oder der Empfänger ist `nil`. |
 | `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | Im Payload steht ein nicht speicherbarer Wert, z. B. eine `OrderedCollection`. |
 | `Hier gibt es keinen Datensatz` | `beforeRead:` steht nicht auf der Klassenseite und greift auf `self` zu. |
+| `Skripte loesen sich gegenseitig aus` | Ein `save` löst ein Skript aus, das wieder speichert, und so weiter. Vor dem Speichern prüfen, ob es nötig ist. |
+| `... String does not understand #...` nach `X new feld: wert` | `feld:` liefert den Wert, nicht den Datensatz. Mit `; yourself` oder `; save` abschließen (Abschnitt 10). |
 | Ergänzter Wert erscheint erst nach dem Neuladen | `side_effects` am Quellfeld fehlt (Abschnitt 5). |
 
 ## 9. Texte, Zahlen und URLs
@@ -700,3 +703,79 @@ PjlEntity subclass: Link [
   `PjlUrl`. Parameter wie `token` bleiben erhalten; solche Werte sollte das Skript entfernen.
 * **Umlaut-Domains** erscheinen in `host` in der technischen Form, etwa `xn--mller-kva.de`.
 * **Emojis** und andere seltene Zeichen in einer Adresse führen zu einer Fehlermeldung.
+
+## 10. Andere Datensätze lesen und schreiben
+
+Für jede Entität der `ddic.json` gibt es eine Klasse mit demselben Namen, auch wenn sie kein eigenes
+Skript hat. Über sie liest und schreibt ein Skript Datensätze anderer Entitäten.
+
+| Ausdruck | Ergebnis |
+|---|---|
+| `Site find: 'host' is: 'example.org'` | ein passender Satz oder `nil` |
+| `Site find: 'host' is: 'a' and: 'name' is: 'b'` | wie oben, beide Bedingungen müssen gelten |
+| `Site id: self site_ID` | der Satz mit dieser ID oder `nil` |
+| `Link select: 'site_ID' is: site ID` | Array aller passenden Sätze; auch mit `and:is:` |
+| `Site all` | Array aller Sätze |
+| `Site new host: 'a'; name: 'b'; save` | legt einen Satz an und liefert ihn mit `ID` |
+| `site name: 'neu'; save` | speichert die geänderten Felder |
+| `site delete` | löscht den Satz samt seinen Kindern und einem offenen Entwurf |
+
+Ein gefundener Satz verhält sich wie `self`: `site host`, `site at: 'host'`, `site hasChanged: 'host'`.
+Eigene Methoden der Klasse stehen ebenfalls zur Verfügung. Vorgabewerte für neue Sätze setzt eine
+Methode `initialize`.
+
+Der Datensatz des laufenden Ereignisses wird automatisch gespeichert. `self save` und `self delete`
+sind dort deshalb ein Fehler.
+
+### Beispiel: eine Adresse importieren
+
+Der Benutzer legt einen `Link` mit einer URL an. Das Skript ordnet ihn einer `Site` zu und speichert
+jeden Parameter als eigenen Satz. `LinkParameter` ist ein Kind von `Link`, `site` eine einfache
+Beziehung.
+
+```smalltalk
+PjlEntity subclass: Link [
+
+    beforeDraftActivate: ctx [
+        | url site |
+        url := PjlUrl parse: self url.
+        url isNil ifTrue: [self error: 'Bitte eine vollständige URL eingeben'].
+        site := Site find: 'host' is: url host.
+        site isNil ifTrue: [site := Site new host: url host; name: url host; save].
+        self site_ID: site ID
+    ]
+
+    afterDraftActivate: ctx [
+        (LinkParameter select: 'link_ID' is: self ID) do: [:each | each delete].
+        (PjlUrl parse: self url) parametersDo: [:name :value |
+            LinkParameter new link_ID: self ID; name: name; value: value; save
+        ]
+    ]
+]
+```
+
+Die Parameter entstehen erst in `afterDraftActivate:`, weil ein Kind einen aktiven Elternsatz braucht.
+Der erste Schritt löscht die Parameter der vorherigen Fassung. So stimmt das Ergebnis auch, wenn der
+Benutzer die URL später ändert.
+
+### Zu beachten
+
+* **Kein gemeinsames Zurückrollen:** Jedes `save` und `delete` gilt sofort. Bricht das Skript danach
+  mit einem Fehler ab, bleiben die bereits geschriebenen Sätze erhalten. Deshalb zuerst prüfen, dann
+  schreiben, und Skripte so aufbauen, dass ein zweiter Lauf nicht stört.
+* **Fehler in `after`-Ereignissen** kommen nach dem Speichern. Der Benutzer sieht die Meldung, der Satz
+  ist trotzdem gespeichert.
+* **Nur aktive Sätze:** Entwürfe sind für Skripte unsichtbar. Ändert ein Skript einen Satz, zu dem ein
+  Entwurf offen ist, überschreibt dessen Aktivierung die Änderung.
+* **Regeln der Ziel-Entität gelten:** `save` löst dort `beforeCreate:` oder `beforePatch:` samt
+  `after`-Ereignis aus, `delete` entsprechend `beforeDelete:`, auch in Rhai-Skripten.
+  `beforeDraftActivate:` läuft nicht. Prüfungen, die immer gelten sollen, gehören also zusätzlich in
+  `beforeCreate:` und `beforePatch:`.
+* **Keine Berechtigungsprüfung je Entität:** Skripte dürfen alle Entitäten lesen und ändern. Als
+  Ersteller und Änderer erscheint der angemeldete Benutzer.
+* **Grenzen:** `select` und `all` melden bei mehr als 1000 Treffern einen Fehler. Skripte dürfen sich
+  über höchstens 10 Ebenen gegenseitig auslösen.
+* **Listen:** Ein `find` in `afterRead:` läuft für jeden Satz der Liste einzeln.
+* **Werte:** Suchwerte sind Texte, Zahlen, `true`, `false` oder `nil`. Felder mit fester Werteliste
+  heißen hier `<feld>_ID` und enthalten die ID des Eintrags, nicht den Code.
+* **Emojis** in einem Feld führen beim Lesen des Satzes durch ein Skript zu einer Fehlermeldung.

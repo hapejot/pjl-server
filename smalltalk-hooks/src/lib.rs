@@ -8,7 +8,7 @@ use std::{
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use st::{
     Interpreter, InterpreterError,
-    memory::Value,
+    memory::{SmalltalkClass, SmalltalkObject, Value},
     vm::{
         error::RuntimeError,
         execution::{Execution, ExecutionLimits},
@@ -16,12 +16,18 @@ use st::{
 };
 use tracing::*;
 
+use json::to_smalltalk;
+
+mod json;
+mod store;
 mod url;
 
+pub use store::{MAX_RECORDS, ScriptStore, with_store};
+
 /// Grenzen je Aufruf. Der Grundwert entspricht im Release-Build einigen Sekunden; die
-/// Zugabe je Zeichen der uebergebenen Daten verhindert, dass grosse Listen ihn aufbrauchen.
+/// Zugabe je uebergebenem Satz verhindert, dass grosse Listen ihn aufbrauchen.
 const MAX_INSTRUCTIONS: u64 = 5_000_000;
-const INSTRUCTIONS_PER_CHAR: u64 = 50;
+const INSTRUCTIONS_PER_RECORD: u64 = 50_000;
 const MAX_CALL_DEPTH: usize = 1_000;
 /// Reicht auch im Debug-Build fuer `MAX_CALL_DEPTH` Ebenen.
 const SCRIPT_STACK: usize = 64 * 1024 * 1024;
@@ -37,48 +43,15 @@ Object subclass: PjlJsonObject [
     | keys values count |
 
     initialize [
-        keys := Array new: 1000.
-        values := Array new: 1000.
+        keys := Array new: 0.
+        values := Array new: 0.
         count := 0.
         ^self
     ]
 
-    at: key [
-        | i |
-        i := 1.
-        [i <= count] whileTrue: [
-            ((keys at: i) = key) ifTrue: [^values at: i].
-            i := i + 1
-        ].
-        ^nil
-    ]
-
-    at: key put: value [
-        | i |
-        i := 1.
-        [i <= count] whileTrue: [
-            ((keys at: i) = key) ifTrue: [
-                values at: i put: value.
-                ^value
-            ].
-            i := i + 1
-        ].
-        (count >= 1000) ifTrue: [self error: 'PjlJsonObject: maximale Feldanzahl ueberschritten'].
-        count := count + 1.
-        keys at: count put: key.
-        values at: count put: value.
-        ^value
-    ]
-
-    includesKey: key [
-        | i |
-        i := 1.
-        [i <= count] whileTrue: [
-            ((keys at: i) = key) ifTrue: [^true].
-            i := i + 1
-        ].
-        ^false
-    ]
+    at: key [ <primitive: Pjl_Json_at> ]
+    at: key put: value [ <primitive: Pjl_Json_atPut> ]
+    includesKey: key [ <primitive: Pjl_Json_includesKey> ]
 
     keys [ ^keys ]
     values [ ^values ]
@@ -87,6 +60,7 @@ Object subclass: PjlJsonObject [
 
 Object subclass: PjlContext [
     | entity op kind key property payload current query record patch |
+    PjlContext class >> pjlInput [ <primitive: Pjl_Context_input> ]
     entity [ ^entity ]
     entity: value [ entity := value. ^entity ]
     op [ ^op ]
@@ -192,10 +166,52 @@ Object subclass: Transcript [
     Transcript class >> nl [ ^self ]
 ]
 
-"Eine Instanz ist der Datensatz des laufenden Ereignisses. pjlMode legt fest, wohin
- Aenderungen gehen: 'payload', 'patch', 'property' oder 'none'."
+"Eine Instanz ist ein Datensatz: der des laufenden Ereignisses oder ein selbst gelesener
+ oder angelegter. pjlMode legt fest, wohin Aenderungen gehen: 'payload', 'patch', 'property'
+ oder 'none'. pjlState ist beim Datensatz des Ereignisses nil, sonst 'new', 'stored' oder
+ 'deleted'."
 Object subclass: PjlEntity [
-    | pjlContext pjlBase pjlMode |
+    | pjlContext pjlBase pjlMode pjlState |
+
+    "Ein neuer Datensatz. Vorgabewerte kann eine eigene Methode initialize setzen."
+    PjlEntity class >> new [
+        | record |
+        record := self basicNew.
+        record pjlNew.
+        record initialize.
+        ^record
+    ]
+    PjlEntity class >> id: value [ ^self find: 'ID' is: value ]
+    PjlEntity class >> find: field is: value [
+        ^self pjlFirst: {field} values: {value}
+    ]
+    PjlEntity class >> find: field is: value and: field2 is: value2 [
+        ^self pjlFirst: {field. field2} values: {value. value2}
+    ]
+    PjlEntity class >> select: field is: value [
+        ^self pjlSelect: {field} values: {value} limit: nil
+    ]
+    PjlEntity class >> select: field is: value and: field2 is: value2 [
+        ^self pjlSelect: {field. field2} values: {value. value2} limit: nil
+    ]
+    PjlEntity class >> all [ ^self pjlSelect: {} values: {} limit: nil ]
+
+    PjlEntity class >> pjlFirst: fields values: values [
+        | records |
+        records := self pjlSelect: fields values: values limit: 1.
+        records size = 0 ifTrue: [^nil].
+        ^records at: 1
+    ]
+    PjlEntity class >> pjlSelect: fields values: values limit: limit [
+        ^(self pjlFind: self fields: fields values: values limit: limit)
+            collect: [:each | self basicNew pjlStored: each]
+    ]
+    PjlEntity class >> pjlFind: entity fields: fields values: values limit: limit [
+        <primitive: Pjl_Store_find>
+    ]
+    PjlEntity class >> pjlCreate: entity record: record [ <primitive: Pjl_Store_create> ]
+    PjlEntity class >> pjlPatch: entity base: base patch: patch [ <primitive: Pjl_Store_patch> ]
+    PjlEntity class >> pjlDelete: entity base: base [ <primitive: Pjl_Store_delete> ]
 
     PjlEntity class >> pjlFor: ctx base: base mode: mode [
         ^self basicNew pjlContext: ctx base: base mode: mode
@@ -242,6 +258,45 @@ Object subclass: PjlEntity [
         pjlMode := mode.
         ^self
     ]
+    initialize [ ^self ]
+    pjlNew [
+        pjlContext := PjlContext basicNew.
+        pjlContext payload: PjlJsonObject basicNew initialize.
+        pjlMode := 'payload'.
+        pjlState := 'new'.
+        ^self
+    ]
+    pjlStored: record [
+        pjlContext := PjlContext basicNew.
+        pjlBase := record.
+        pjlMode := 'patch'.
+        pjlState := 'stored'.
+        ^self
+    ]
+    pjlCheck: action [
+        pjlState isNil ifTrue: [
+            self error: action, ' ist beim Datensatz des Ereignisses nicht moeglich'
+        ].
+        pjlState = 'deleted' ifTrue: [self error: 'Der Datensatz ist bereits geloescht']
+    ]
+    "Schreibt einen neuen Datensatz oder die geaenderten Felder eines gelesenen."
+    save [
+        self pjlCheck: 'save'.
+        pjlState = 'new' ifTrue: [
+            ^self pjlStored:
+                (PjlEntity pjlCreate: self class record: pjlContext payload)
+        ].
+        pjlContext patch isNil ifTrue: [^self].
+        ^self pjlStored: (PjlEntity
+            pjlPatch: self class base: pjlBase patch: pjlContext patch)
+    ]
+    delete [
+        self pjlCheck: 'delete'.
+        pjlState = 'new' ifTrue: [self error: 'Der Datensatz ist noch nicht gespeichert'].
+        PjlEntity pjlDelete: self class base: pjlBase.
+        pjlState := 'deleted'.
+        ^self
+    ]
     pjlTarget [
         pjlMode = 'payload' ifTrue: [^pjlContext payload].
         pjlMode = 'patch' ifTrue: [^pjlContext patch].
@@ -262,6 +317,7 @@ Object subclass: PjlEntity [
     ]
     at: key put: value [
         pjlContext = nil ifTrue: [self error: 'Hier gibt es keinen Datensatz'].
+        pjlState = 'deleted' ifTrue: [self error: 'Der Datensatz ist bereits geloescht'].
         pjlMode = 'none'
             ifTrue: [self error: 'Der Datensatz kann hier nicht geaendert werden: ', key].
         pjlMode = 'property' ifTrue: [
@@ -298,9 +354,40 @@ Object subclass: PjlEntity [
 ]
 "#;
 
+/// Interpreter mit geladener Bruecke und den Klassen, aus denen Rust Objekte erzeugt.
+struct Runtime {
+    interpreter: Interpreter,
+    context: SmalltalkClass,
+    json: SmalltalkClass,
+}
+
+impl Runtime {
+    fn build() -> anyhow::Result<Self> {
+        let interpreter = build_interpreter()?;
+        interpreter.load_source(BRIDGE_SOURCE)?;
+        let class = |name: &str| match interpreter.eval(&format!("^{name}"))? {
+            Value::Class(class) => Ok(class),
+            _ => Err(anyhow::anyhow!("Klasse {name} fehlt")),
+        };
+        Ok(Self {
+            context: class("PjlContext")?,
+            json: class(json::CLASS)?,
+            interpreter,
+        })
+    }
+}
+
 fn build_interpreter() -> Result<Interpreter, InterpreterError> {
     let interpreter = Interpreter::embedded(&["local/TCPServer.st"])?;
     interpreter.register_primitive("Pjl_ApplicationLog_write", Arc::new(write_log))?;
+    interpreter.register_primitive("Pjl_Context_input", Arc::new(store::input))?;
+    interpreter.register_primitive("Pjl_Json_at", Arc::new(json::at))?;
+    interpreter.register_primitive("Pjl_Json_atPut", Arc::new(json::at_put))?;
+    interpreter.register_primitive("Pjl_Json_includesKey", Arc::new(json::includes_key))?;
+    interpreter.register_primitive("Pjl_Store_find", Arc::new(store::find))?;
+    interpreter.register_primitive("Pjl_Store_create", Arc::new(store::create))?;
+    interpreter.register_primitive("Pjl_Store_patch", Arc::new(store::patch))?;
+    interpreter.register_primitive("Pjl_Store_delete", Arc::new(store::delete))?;
     interpreter.register_primitive("Pjl_Url_parse", Arc::new(url::parse))?;
     interpreter.register_primitive("Pjl_Url_build", Arc::new(url::build))?;
     Ok(interpreter)
@@ -362,7 +449,7 @@ fn stem(name: &str) -> Option<&str> {
 }
 
 struct Inner {
-    interpreter: RwLock<Arc<Interpreter>>,
+    runtime: RwLock<Arc<Runtime>>,
     scripts: RwLock<BTreeMap<String, String>>,
     errors: RwLock<BTreeMap<String, String>>,
     dir: RwLock<PathBuf>,
@@ -435,7 +522,7 @@ impl SmalltalkHooks {
     pub fn load(dir: impl AsRef<Path>) -> anyhow::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
         let inner = Arc::new(Inner {
-            interpreter: RwLock::new(Arc::new(build_interpreter()?)),
+            runtime: RwLock::new(Arc::new(Runtime::build()?)),
             scripts: RwLock::new(BTreeMap::new()),
             errors: RwLock::new(BTreeMap::new()),
             dir: RwLock::new(dir.clone()),
@@ -543,10 +630,12 @@ impl SmalltalkHooks {
         if !self.handles(entity, &[&method]) {
             return Ok(None);
         }
-        let mut context = ContextBuilder::new(entity, op, "write");
-        context.payload(payload);
-        context.key(key.as_ref());
-        context.current(current);
+        let context = Context {
+            payload: Some(payload),
+            key: key.as_ref(),
+            current,
+            ..Context::new(entity, op, "write")
+        };
         let receiver = before_receiver(op, key.as_ref());
         let result = self.call(entity, &method, &context, &receiver)?;
         let patch = match receiver {
@@ -577,8 +666,10 @@ impl SmalltalkHooks {
         if !self.handles(entity, &[&method]) {
             return Ok(());
         }
-        let mut context = ContextBuilder::new(entity, op, "write");
-        context.payload(payload);
+        let context = Context {
+            payload: Some(payload),
+            ..Context::new(entity, op, "write")
+        };
         let receiver = Receiver::Record {
             base: "nil",
             mode: "payload",
@@ -596,13 +687,12 @@ impl SmalltalkHooks {
         if !self.handles(entity, &["class beforeRead:", "beforeRead:"]) {
             return Ok(());
         }
-        let mut context = ContextBuilder::new(
-            entity,
-            "read",
-            if key.is_some() { "entity" } else { "list" },
-        );
-        context.key(key.as_ref());
-        context.query(query);
+        let kind = if key.is_some() { "entity" } else { "list" };
+        let context = Context {
+            key: key.as_ref(),
+            query: Some(query),
+            ..Context::new(entity, "read", kind)
+        };
         let result = self.call(entity, "beforeRead:", &context, &Receiver::Class)?;
         take_query(result, query)
     }
@@ -622,10 +712,12 @@ impl SmalltalkHooks {
         if !self.handles(entity, methods) {
             return Ok(());
         }
-        let mut context = ContextBuilder::new(entity, "read", kind);
-        context.key(key.as_ref());
-        context.property(property);
-        context.payload(payload);
+        let context = Context {
+            key: key.as_ref(),
+            property,
+            payload: Some(payload),
+            ..Context::new(entity, "read", kind)
+        };
         let receiver = match kind {
             "list" => Receiver::EachRecord,
             "property" => Receiver::Record {
@@ -650,8 +742,10 @@ impl SmalltalkHooks {
         if !self.inner.scripts.read().unwrap().contains_key(entity) {
             return Err(SmalltalkError::Script(format!("{entity}: Skript fehlt")));
         }
-        let mut context = ContextBuilder::new(entity, "action", "entity");
-        context.record(&record);
+        let context = Context {
+            record: Some(&record),
+            ..Context::new(entity, "action", "entity")
+        };
         let receiver = Receiver::Record {
             base: "ctx record",
             mode: "patch",
@@ -685,18 +779,11 @@ impl SmalltalkHooks {
         &self,
         entity: &str,
         method: &str,
-        context: &ContextBuilder,
+        context: &Context,
         receiver: &Receiver,
     ) -> Result<Value, SmalltalkError> {
         let class = entity;
-        let (declarations, statements) = context.build();
-        let mut source = format!(
-            "| ctx payload {} | ctx := PjlContext basicNew. ",
-            declarations.join(" ")
-        );
-        source.push_str("payload := nil. ");
-        source.push_str(&statements);
-        source.push_str(" ctx payload: payload. ctx patch: nil. ");
+        let mut source = String::from("| ctx | ctx := PjlContext pjlInput. ");
         source.push_str(&match receiver {
             Receiver::Record { base, mode } => format!(
                 "^PjlEntity pjlResult: (({class} pjlFor: ctx base: {base} mode: '{mode}') {method} ctx) or: ctx"
@@ -705,8 +792,18 @@ impl SmalltalkHooks {
             Receiver::EachRecord => format!("^{class} pjlReadList: ctx"),
         });
         // Ein Neuladen der Skripte muss nicht auf das Ende dieses Aufrufs warten.
-        let interpreter = self.inner.interpreter.read().unwrap().clone();
-        run_limited(&interpreter, &source, || LogSource::enter(entity, method))
+        let runtime = self.inner.runtime.read().unwrap().clone();
+        let records = match context.payload {
+            Some(serde_json::Value::Array(items)) => items.len(),
+            _ => 0,
+        };
+        context
+            .build(&runtime)
+            .and_then(|input| {
+                run_limited(&runtime, &source, input, records, || {
+                    LogSource::enter(entity, method)
+                })
+            })
             .map_err(|message| SmalltalkError::Script(format!("{entity}.{method}: {message}")))
     }
 }
@@ -715,17 +812,25 @@ impl SmalltalkHooks {
 /// weil der Stack der Server-Threads schon bei geringer Tiefe ueberlaufen und damit den
 /// ganzen Prozess beenden wuerde.
 fn run_limited<G>(
-    interpreter: &Interpreter,
+    runtime: &Runtime,
     source: &str,
+    input: Value,
+    records: usize,
     enter: impl FnOnce() -> G + Send,
 ) -> Result<Value, String> {
-    let size = u64::try_from(source.len()).unwrap_or(u64::MAX);
     let limits = ExecutionLimits {
         max_instructions: Some(
-            size.saturating_mul(INSTRUCTIONS_PER_CHAR)
+            u64::try_from(records)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(INSTRUCTIONS_PER_RECORD)
                 .saturating_add(MAX_INSTRUCTIONS),
         ),
         max_call_depth: Some(MAX_CALL_DEPTH),
+    };
+    let call = store::Call {
+        input: Some(input),
+        json: runtime.json.clone(),
+        store: store::current_store(),
     };
     let dispatch = dispatcher::get_default(Clone::clone);
     let span = Span::current();
@@ -737,7 +842,9 @@ fn run_limited<G>(
                 dispatcher::with_default(&dispatch, || {
                     let _span = span.enter();
                     let _guard = enter();
-                    interpreter
+                    store::enter(call);
+                    runtime
+                        .interpreter
                         .eval_with_limits(source, limits)
                         .map_err(|error| limit_message(&error).unwrap_or_else(|| error.to_string()))
                 })
@@ -767,163 +874,60 @@ fn limit_message(error: &InterpreterError) -> Option<String> {
     None
 }
 
-struct ContextBuilder {
-    entity: String,
-    op: String,
-    kind: String,
-    key: Option<serde_json::Value>,
-    property: Option<String>,
-    payload: Option<serde_json::Value>,
-    current: Option<serde_json::Value>,
-    query: Option<serde_json::Value>,
-    record: Option<serde_json::Value>,
-}
-
-impl ContextBuilder {
-    fn new(entity: &str, op: &str, kind: &str) -> Self {
-        Self {
-            entity: entity.to_string(),
-            op: op.to_string(),
-            kind: kind.to_string(),
-            key: None,
-            property: None,
-            payload: None,
-            current: None,
-            query: None,
-            record: None,
-        }
-    }
-
-    fn key(&mut self, value: Option<&serde_json::Value>) {
-        self.key = value.cloned();
-    }
-
-    fn property(&mut self, value: Option<&str>) {
-        self.property = value.map(ToString::to_string);
-    }
-
-    fn payload(&mut self, value: &serde_json::Value) {
-        self.payload = Some(value.clone());
-    }
-
-    fn current(&mut self, value: Option<&serde_json::Value>) {
-        self.current = value.cloned();
-    }
-
-    fn query(&mut self, value: &serde_json::Value) {
-        self.query = Some(value.clone());
-    }
-
-    fn record(&mut self, value: &serde_json::Value) {
-        self.record = Some(value.clone());
-    }
-
-    fn build(&self) -> (Vec<String>, String) {
-        let mut declarations = Vec::new();
-        let mut statements = String::new();
-        let mut counter = 0usize;
-
-        statements.push_str(&format!(
-            "ctx entity: {}. ctx op: {}. ctx kind: {}. ",
-            smalltalk_primitive(&self.entity),
-            smalltalk_primitive(&self.op),
-            smalltalk_primitive(&self.kind),
-        ));
-
-        if let Some(property) = &self.property {
-            statements.push_str(&format!(
-                "ctx property: {}. ",
-                smalltalk_primitive(property)
-            ));
-        } else {
-            statements.push_str("ctx property: nil. ");
-        }
-
-        let fields = [
-            ("key", &self.key),
-            ("payload", &self.payload),
-            ("current", &self.current),
-            ("query", &self.query),
-            ("record", &self.record),
-        ];
-        for (name, value) in fields {
-            if let Some(value) = value {
-                let (vars, source_statements) = json_to_smalltalk(value, &mut counter);
-                declarations.extend(vars.keys.clone());
-                statements.push_str(&source_statements);
-                let result = vars.result.clone().unwrap_or_else(|| "nil".to_string());
-                if name == "payload" {
-                    statements.push_str(&format!(" payload := {result}. ctx payload: payload. "));
-                } else {
-                    statements.push_str(&format!("ctx {name}: {}. ", result));
-                }
-            } else if name == "payload" {
-                statements.push_str("payload := nil. ctx payload: payload. ");
-            } else {
-                statements.push_str(&format!("ctx {name}: nil. "));
-            }
-        }
-        (declarations, statements)
-    }
-}
-
+/// Inhalt eines `PjlContext`.
 #[derive(Default)]
-struct Vars {
-    keys: Vec<String>,
-    result: Option<String>,
+struct Context<'a> {
+    entity: &'a str,
+    op: &'a str,
+    kind: &'a str,
+    key: Option<&'a serde_json::Value>,
+    property: Option<&'a str>,
+    payload: Option<&'a serde_json::Value>,
+    current: Option<&'a serde_json::Value>,
+    query: Option<&'a serde_json::Value>,
+    record: Option<&'a serde_json::Value>,
 }
 
-fn json_to_smalltalk(value: &serde_json::Value, counter: &mut usize) -> (Vars, String) {
-    let mut vars = Vars::default();
-    let (expr, statements) = json_expr(value, counter, &mut vars);
-    vars.result = Some(expr);
-    (vars, statements)
-}
+/// Instanzvariablen von `PjlContext`, auf die Rust nach dem Aufruf zugreift.
+const PAYLOAD: usize = 5;
+const QUERY: usize = 7;
+const PATCH: usize = 9;
 
-fn json_expr(value: &serde_json::Value, counter: &mut usize, vars: &mut Vars) -> (String, String) {
-    match value {
-        serde_json::Value::Null => ("nil".to_string(), String::new()),
-        serde_json::Value::Bool(value) => (value.to_string(), String::new()),
-        serde_json::Value::Number(value) => (value.to_string(), String::new()),
-        serde_json::Value::String(value) => (smalltalk_primitive(value), String::new()),
-        serde_json::Value::Array(items) => {
-            let temp = next_temp(counter, vars);
-            let mut elements = Vec::new();
-            let mut statements = String::new();
-            for item in items {
-                let (expr, source) = json_expr(item, counter, vars);
-                statements.push_str(&source);
-                elements.push(expr);
-            }
-            statements.push_str(&format!("{} := {{ {} }}. ", temp, elements.join(". ")));
-            (temp, statements)
-        }
-        serde_json::Value::Object(map) => {
-            let temp = next_temp(counter, vars);
-            let mut statements = format!("{temp} := PjlJsonObject basicNew. {temp} initialize. ");
-            for (key, value) in map {
-                let (expr, source) = json_expr(value, counter, vars);
-                statements.push_str(&source);
-                statements.push_str(&format!(
-                    "{temp} at: {} put: {}. ",
-                    smalltalk_primitive(key),
-                    expr
-                ));
-            }
-            (temp, statements)
+impl<'a> Context<'a> {
+    fn new(entity: &'a str, op: &'a str, kind: &'a str) -> Self {
+        Self {
+            entity,
+            op,
+            kind,
+            ..Self::default()
         }
     }
-}
 
-fn next_temp(counter: &mut usize, vars: &mut Vars) -> String {
-    let name = format!("v{}", *counter);
-    *counter += 1;
-    vars.keys.push(name.clone());
-    name
-}
-
-fn smalltalk_primitive(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    /// Die Reihenfolge entspricht den Instanzvariablen in `BRIDGE_SOURCE`.
+    fn build(&self, runtime: &Runtime) -> Result<Value, String> {
+        let text = |value: &str| to_smalltalk(&value.into(), &runtime.json);
+        let data = |value: Option<&serde_json::Value>| match value {
+            Some(value) => to_smalltalk(value, &runtime.json),
+            None => Ok(Value::Nil),
+        };
+        let values = [
+            text(self.entity)?,
+            text(self.op)?,
+            text(self.kind)?,
+            data(self.key)?,
+            self.property.map_or(Ok(Value::Nil), text)?,
+            data(self.payload)?,
+            data(self.current)?,
+            data(self.query)?,
+            data(self.record)?,
+            Value::Nil,
+        ];
+        let context = SmalltalkObject::new(runtime.context.clone());
+        for (index, value) in values.into_iter().enumerate() {
+            context.set_instance_var(index, value)?;
+        }
+        Ok(Value::Object(context))
+    }
 }
 
 fn script_change(kind: &EventKind) -> bool {
@@ -978,9 +982,9 @@ fn context_object_value(result: Value, field: &str) -> Option<serde_json::Value>
     }
     let vars = object.get_instance_vars().ok()?;
     let index = match field {
-        "payload" => 5,
-        "query" => 7,
-        "patch" => 9,
+        "payload" => PAYLOAD,
+        "query" => QUERY,
+        "patch" => PATCH,
         _ => return None,
     };
     vars.get(index)
@@ -995,11 +999,9 @@ fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, Smalltalk
         Value::Float(value) => serde_json::Number::from_f64(*value)
             .map(serde_json::Value::Number)
             .ok_or_else(|| SmalltalkError::Script("Ungueltige Floating-Point-Zahl".into())),
-        Value::String(value) => value
-            .to_rust_string()
-            .map(serde_json::Value::String)
-            .map_err(|error| SmalltalkError::Script(error)),
-        Value::Symbol(value) => Ok(serde_json::Value::String(value.to_string())),
+        Value::String(_) | Value::Symbol(_) => json::text(value)
+            .map(serde_json::Value::from)
+            .map_err(SmalltalkError::Script),
         Value::Array(items) => {
             let items = items
                 .lock()
@@ -1012,7 +1014,7 @@ fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, Smalltalk
         }
         Value::Object(object) => {
             let class = object.class().map_err(SmalltalkError::Script)?;
-            if class.name().map_err(SmalltalkError::Script)? != "PjlJsonObject" {
+            if class.name().map_err(SmalltalkError::Script)? != json::CLASS {
                 return Err(SmalltalkError::Script(
                     "Unerwartetes Smalltalk-Objekt in JSON-Kontext".into(),
                 ));
@@ -1110,6 +1112,39 @@ fn define_accessors(
         .map_err(|e| e.to_string())
 }
 
+/// Legt Klassen fuer Entitaeten ohne eigenes Skript an, damit andere Skripte sie lesen und
+/// schreiben koennen. Liefert die Entitaeten, deren Name in Smalltalk schon vergeben ist.
+fn define_missing_classes(
+    interpreter: &Interpreter,
+    fields: &BTreeMap<String, Vec<String>>,
+    sources: &BTreeMap<String, String>,
+) -> anyhow::Result<BTreeSet<String>> {
+    let mut unavailable = BTreeSet::new();
+    let mut source = String::new();
+    for entity in fields.keys().filter(|name| !sources.contains_key(*name)) {
+        let usable = is_identifier(entity)
+            && match interpreter.eval(&format!("^{entity}")) {
+                // Ein Skript kann die Klasse unter anderem Dateinamen definieren.
+                Ok(class @ Value::Class(_)) => {
+                    Execution::lookup_method(class, "pjlContext:base:mode:").is_ok()
+                }
+                Ok(_) => false,
+                Err(_) => {
+                    source.push_str(&format!("PjlEntity subclass: {entity} [ ]\n"));
+                    true
+                }
+            };
+        if !usable {
+            warn!(
+                "{entity}: Skripte koennen nicht auf diese Entitaet zugreifen, der Name ist in Smalltalk vergeben oder unzulaessig"
+            );
+            unavailable.insert(entity.clone());
+        }
+    }
+    interpreter.load_source(&source)?;
+    Ok(unavailable)
+}
+
 /// Ereignismethoden, die nicht die leere Vorgabe aus `PjlEntity` sind. `None`, wenn sich
 /// die Klasse nicht auswerten laesst; dann wird immer aufgerufen und der Fehler sichtbar.
 fn own_handlers(interpreter: &Interpreter, entity: &str) -> Option<BTreeSet<String>> {
@@ -1198,14 +1233,12 @@ impl Inner {
             }
         }
 
-        let interpreter = build_interpreter().map_err(|e| anyhow::anyhow!(e))?;
-        interpreter
-            .load_source(BRIDGE_SOURCE)
-            .map_err(|e| anyhow::anyhow!(e))?;
+        let runtime = Runtime::build()?;
+        let interpreter = &runtime.interpreter;
         let mut misnamed = Vec::new();
         for (entity, source) in &sources {
             let message = outdated_name(entity, &self.fields.read().unwrap())
-                .or_else(|| replaces_builtin(&interpreter, entity, source));
+                .or_else(|| replaces_builtin(interpreter, entity, source));
             if let Some(message) = message {
                 errors.insert(format!("{entity}.st"), message.clone());
                 misnamed.push(message);
@@ -1216,23 +1249,26 @@ impl Inner {
             }
         }
         if errors.is_empty() {
-            for (entity, fields) in self.fields.read().unwrap().iter() {
-                if sources.contains_key(entity) {
-                    if let Err(error) = define_accessors(&interpreter, entity, fields) {
-                        errors.insert(format!("{entity}.st"), error);
-                    }
+            let fields = self.fields.read().unwrap();
+            let unavailable = define_missing_classes(interpreter, &fields, &sources)?;
+            for (entity, fields) in fields.iter() {
+                if unavailable.contains(entity) {
+                    continue;
+                }
+                if let Err(error) = define_accessors(interpreter, entity, fields) {
+                    errors.insert(format!("{entity}.st"), error);
                 }
             }
         }
         if errors.is_empty() {
             *self.handlers.write().unwrap() = sources
                 .keys()
-                .filter_map(|entity| Some((entity.clone(), own_handlers(&interpreter, entity)?)))
+                .filter_map(|entity| Some((entity.clone(), own_handlers(interpreter, entity)?)))
                 .collect();
             *self.scripts.write().unwrap() = sources;
             self.errors.write().unwrap().clear();
             // The interpreter is replaced only after every script loads successfully.
-            *self.interpreter.write().unwrap() = Arc::new(interpreter);
+            *self.runtime.write().unwrap() = Arc::new(runtime);
         } else {
             *self.errors.write().unwrap() = errors;
         }
@@ -1790,5 +1826,66 @@ PjlEntity subclass: Offer [
             .eval("^PjlUrl parse: 'https://example.com/%F0%9F%98%80'")
             .unwrap_err();
         assert!(error.to_string().contains("nicht darstellen"), "{error}");
+    }
+
+    #[test]
+    fn json_objects_and_records_without_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("Log.st"),
+            r#"
+PjlEntity subclass: Log [
+    beforeCreate: ctx [
+        | json |
+        json := PjlJsonObject basicNew.
+        (json includesKey: 'a') ifTrue: [self error: 'nicht leer'].
+        json at: 'a' put: 1; at: #b put: 2.5; at: 'a' put: 3.
+        self name: (Other new title: 'neu'; yourself) title.
+        self data: json.
+        self count: json count + json keys size
+    ]
+    beforePatch: ctx [ Other all ]
+]
+"#,
+        )
+        .unwrap();
+        let hooks = SmalltalkHooks::load(dir.path()).unwrap();
+        let fields = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        hooks
+            .set_fields(BTreeMap::from([
+                ("Log".into(), fields(&["name", "data"])),
+                ("Other".into(), fields(&["title"])),
+                // Name einer Klasse der Umgebung: ohne Skript kein Fehler.
+                ("Point".into(), fields(&["x"])),
+            ]))
+            .unwrap();
+        assert_eq!(hooks.status()["errors"], serde_json::json!({}));
+        let mut payload = serde_json::json!({"count": null, "list": [1, {"x": -1.5}]});
+        let error = hooks.before("Log", "create", &mut payload).unwrap_err();
+        assert!(error.to_string().contains("count:"), "{error}");
+        let error = hooks.before("Log", "patch", &mut payload).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Hier ist kein Datenzugriff moeglich"),
+            "{error}"
+        );
+
+        hooks
+            .inner
+            .fields
+            .write()
+            .unwrap()
+            .get_mut("Log")
+            .unwrap()
+            .push("count".into());
+        hooks.reload().unwrap();
+        hooks.before("Log", "create", &mut payload).unwrap();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "count": 4, "list": [1, {"x": -1.5}], "name": "neu", "data": {"a": 3, "b": 2.5}
+            })
+        );
     }
 }

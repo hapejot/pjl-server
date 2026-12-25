@@ -390,7 +390,8 @@ einem Projekt gemischt werden: Die Aktionen einer Entität implementiert das Skr
 dieser Entität, egal in welcher Sprache.
 
 In das Server-Log schreiben Smalltalk-Skripte mit `ApplicationLog info: 'Text'`, `warning:` und
-`error:`. Ausführliche Beispiele enthält `scripting-smalltalk-de.md`.
+`error:`. Andere Datensätze lesen und schreiben sie über die Klasse der Entität, z. B.
+`Site find: 'host' is: 'example.org'`. Ausführliche Beispiele enthält `scripting-smalltalk-de.md`.
 
 Der Server prüft beim Start Aktionsnamen und Skriptfunktionen. Gibt es für ein
 Set ein Skript, muss es alle Aktionen des Sets enthalten; jede Aktion muss in

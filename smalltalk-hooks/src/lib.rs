@@ -752,13 +752,11 @@ impl SmalltalkHooks {
         };
         let result = self.call(entity, &format!("action_{name}:"), &context, &receiver)?;
         match context_object_value(result, "patch") {
-            Some(patch)
-                if patch.is_object() && !patch.as_object().is_some_and(|v| v.is_empty()) =>
-            {
-                Ok(patch)
-            }
+            // Eine Aktion darf auch nur andere Datensaetze aendern.
+            Some(serde_json::Value::Null) => Ok(serde_json::json!({})),
+            Some(patch) if patch.is_object() => Ok(patch),
             _ => Err(SmalltalkError::Script(format!(
-                "{entity}.action_{name}: Die Aktion hat kein Feld geaendert (self oder ctx patch)"
+                "{entity}.action_{name}: ctx patch muss ein PjlJsonObject sein"
             ))),
         }
     }
@@ -1572,8 +1570,10 @@ PjlEntity subclass: Offer [
             .action("Offer", "close", json(r#"{"title":"A"}"#))
             .unwrap();
         assert_eq!(patch, json(r#"{"title":"A zu"}"#));
-        let error = hooks.action("Offer", "nothing", json("{}")).unwrap_err();
-        assert!(error.to_string().contains("kein Feld geaendert"), "{error}");
+        assert_eq!(
+            hooks.action("Offer", "nothing", json("{}")).unwrap(),
+            json("{}")
+        );
     }
 
     #[test]

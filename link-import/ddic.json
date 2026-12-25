@@ -1,0 +1,80 @@
+{
+  "packages": [{"name": "links"}],
+  "entities": [
+    {
+      "name": "Site",
+      "package": "links",
+      "type_name": "Site",
+      "type_name_plural": "Sites",
+      "fields": [
+        {"Atom": {"name": "name", "label": "Name", "edm_type": "Edm.String", "max_length": 255}},
+        {"Atom": {"name": "host", "label": "Host", "edm_type": "Edm.String", "max_length": 255}}
+      ],
+      "list_views": [{"name": "default", "columns": [{"field": "name"}, {"field": "host"}]}],
+      "actions": [{"name": "analyse", "label": "Links neu auswerten", "header": true}],
+      "seed": [
+        {"ID": "5a000000-0000-4000-8000-000000000001", "name": "Ticketsystem", "host": "ticket.example.com"},
+        {"ID": "5a000000-0000-4000-8000-000000000002", "name": "SAP Support", "host": "userapps.support.sap.com"},
+        {"ID": "5a000000-0000-4000-8000-000000000003", "name": "SAP Community", "host": "community.sap.com"}
+      ]
+    },
+    {
+      "name": "SitePattern",
+      "package": "links",
+      "type_name": "Muster",
+      "type_name_plural": "Muster",
+      "fields": [
+        {"Atom": {"name": "name", "label": "Muster", "edm_type": "Edm.String", "max_length": 100}},
+        {"Atom": {"name": "pattern", "label": "Pfadmuster", "edm_type": "Edm.String", "max_length": 500}},
+        {"Atom": {"name": "title", "label": "Titelvorlage", "edm_type": "Edm.String", "max_length": 255}}
+      ],
+      "list_views": [{"name": "default", "columns": [{"field": "name"}, {"field": "pattern"}, {"field": "title"}]}],
+      "seed": [
+        {"ID": "5b000000-0000-4000-8000-000000000001", "site_ID": "5a000000-0000-4000-8000-000000000001",
+         "name": "Ticket", "pattern": "/issues/{ticket}", "title": "Ticket {ticket}"},
+        {"ID": "5b000000-0000-4000-8000-000000000002", "site_ID": "5a000000-0000-4000-8000-000000000002",
+         "name": "SAP-Hinweis", "pattern": "/sap/support/notes/{note}", "title": "SAP-Hinweis {note}"},
+        {"ID": "5b000000-0000-4000-8000-000000000003", "site_ID": "5a000000-0000-4000-8000-000000000003",
+         "name": "Blogbeitrag", "pattern": "/t5/{board}/{slug}/ba-p/{message}", "title": "{slug}"}
+      ]
+    },
+    {
+      "name": "Link",
+      "package": "links",
+      "type_name": "Link",
+      "type_name_plural": "Links",
+      "fields": [
+        {"Atom": {"name": "name", "label": "Link", "edm_type": "Edm.String", "max_length": 500}},
+        {"Atom": {"name": "url", "label": "Adresse", "edm_type": "Edm.String", "max_length": 2000, "link": true}},
+        {"Atom": {"name": "kind", "label": "Art", "edm_type": "Edm.String", "max_length": 100}}
+      ],
+      "list_views": [{"name": "default", "columns": [{"field": "name"}, {"field": "site"}, {"field": "kind"}, {"field": "url"}]}],
+      "selection_fields": ["kind"],
+      "facets": [{"facet": "General", "title": "Link", "fields": ["url", "name", "site", "kind"]}]
+    },
+    {
+      "name": "LinkParameter",
+      "package": "links",
+      "type_name": "Parameter",
+      "type_name_plural": "Parameter",
+      "fields": [
+        {"Atom": {"name": "name", "label": "Name", "edm_type": "Edm.String", "max_length": 255, "computed": true}},
+        {"Atom": {"name": "value", "label": "Wert", "edm_type": "Edm.String", "max_length": 2000, "computed": true}},
+        {"Atom": {"name": "source", "label": "Herkunft", "edm_type": "Edm.String", "max_length": 20, "computed": true}}
+      ],
+      "list_views": [{"name": "default", "columns": [{"field": "name"}, {"field": "value"}, {"field": "source"}]}]
+    }
+  ],
+  "relationships": [
+    {"name": "site_patterns", "package": "links", "one": "Site", "one_field": "_Patterns", "one_label": "Muster",
+     "many": "SitePattern", "many_property": "site", "many_label": "Site", "owned": true},
+    {"name": "site_links", "package": "links", "one": "Site", "one_field": "_Links", "one_label": "Links",
+     "many": "Link", "many_property": "site", "many_label": "Site", "owned": false},
+    {"name": "link_parameters", "package": "links", "one": "Link", "one_field": "_Parameters", "one_label": "Parameter",
+     "many": "LinkParameter", "many_property": "link", "many_label": "Link", "owned": true}
+  ],
+  "apps": [
+    {"name": "links", "title": "Links", "subtitle": "Adressen importieren", "main_entity": "Link", "package": {"name": "links"}},
+    {"name": "sites", "title": "Sites", "subtitle": "Muster pflegen", "main_entity": "Site", "package": {"name": "links"}}
+  ]
+}

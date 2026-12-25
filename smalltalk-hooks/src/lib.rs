@@ -1822,10 +1822,9 @@ PjlEntity subclass: Offer [
         for invalid in ["", "kein link", "/pfad", "mailto:a@example.com"] {
             assert_eq!(eval(invalid, "^u isNil"), true, "{invalid}");
         }
-        let error = interpreter
-            .eval("^PjlUrl parse: 'https://example.com/%F0%9F%98%80'")
-            .unwrap_err();
-        assert!(error.to_string().contains("nicht darstellen"), "{error}");
+        let emoji = "https://example.com/%F0%9F%98%80";
+        assert_eq!(eval(emoji, "^u path"), serde_json::json!(["😀"]));
+        assert_eq!(eval(emoji, "^u asString"), emoji);
     }
 
     #[test]

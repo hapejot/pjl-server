@@ -203,7 +203,7 @@ async fn unknown_sites_are_created_and_can_be_analysed_later() {
     assert!(error.contains("Bitte im Feld Adresse"), "{error}");
     assert_eq!(app.rows("SiteSet").await.len(), 3);
 
-    let url = "https://docs.example.org/book/rust/page/7?lang=de";
+    let url = "https://docs.example.org/book/m%C3%BCller/page/7?lang=de";
     let link = app.import(json!({"url": url})).await.unwrap();
     assert_eq!(app.site(&link).await, "docs.example.org");
     assert_eq!(link["name"], "docs.example.org");
@@ -217,18 +217,18 @@ async fn unknown_sites_are_created_and_can_be_analysed_later() {
         ("Seite", "/book/{book}/page/{page}"),
     ] {
         let data = json!({"site_ID": site, "name": name, "pattern": pattern,
-            "title": "{book}, Seite {page}", "IsActiveEntity": true});
+            "title": "{book}, Seite {page} ({book})", "IsActiveEntity": true});
         app.send("POST", "SitePatternSet", data).await.unwrap();
     }
     let action = format!("SiteSet(ID={site},IsActiveEntity=true)/Service.analyse");
     app.send("POST", &action, json!({})).await.unwrap();
     let links = app.rows("LinkSet").await;
     let link = links.iter().find(|l| l["ID"] == link["ID"]).unwrap();
-    assert_eq!(link["name"], "rust, Seite 7");
+    assert_eq!(link["name"], "müller, Seite 7 (müller)");
     assert_eq!(link["kind"], "Seite");
     assert_eq!(
         app.parameters(link).await,
-        ["book=rust (Pfad)", "lang=de (Abfrage)", "page=7 (Pfad)"]
+        ["book=müller (Pfad)", "lang=de (Abfrage)", "page=7 (Pfad)"]
     );
 }
 

@@ -470,6 +470,41 @@ async fn emojis_pass_through_scripts() {
     assert_eq!(sites[0]["host"], "😀");
 }
 
+/// Die Beispiele aus den Abschnitten 7 und 9 der Anleitung.
+#[tokio::test]
+async fn documented_blocks_loops_and_replacements_work() {
+    let server = server(&[(
+        "Link",
+        "PjlEntity subclass: Link [
+            beforeCreate: ctx [
+                | a b text |
+                self url = 'endlos' ifTrue: [[a := 1] repeat].
+                a := b := 'x'.
+                text := '{a}-{a}'.
+                self result: (text copyReplaceAll: '{a}' with: a) , ' ' , text , ' '
+                    , (self freeName: 'Angebot' in: #('Angebot' 'Angebot 2')) , ' '
+                    , (self freeName: 'Neu' in: #()) , ' '
+                    , (self teile: [:p :q :r | p , q , r]) , ' '
+                    , ([:p :q :r :s | p , q , r , s] value: a value: b value: 'y' value: 'z')
+            ]
+            teile: block [ ^block value: '1' value: '2' value: '3' ]
+            freeName: wunsch in: vergeben [
+                | name nummer |
+                name := wunsch.
+                nummer := 1.
+                [(vergeben includes: name) ifFalse: [^name].
+                 nummer := nummer + 1.
+                 name := wunsch , ' ' , nummer printString] repeat
+            ]
+        ]",
+    )])
+    .await;
+    let link = server.link(json!({})).await.unwrap();
+    assert_eq!(link["result"], "x-x {a}-{a} Angebot 3 Neu 123 xxyz");
+    let error = server.link(json!({"url": "endlos"})).await.unwrap_err();
+    assert!(error.contains("Skript abgebrochen, zu viele"), "{error}");
+}
+
 /// Schreibgeschuetzte Felder: gesperrt fuer Eingaben von aussen, offen fuer Skripte.
 #[tokio::test]
 async fn scripts_may_change_read_only_fields() {

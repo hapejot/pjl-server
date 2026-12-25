@@ -640,6 +640,18 @@ freeName: wunsch in: vergeben [
 ]
 ```
 
+**Bekannte Fehler bei Zuweisungen.** Beide sind nicht behoben und lassen sich leicht umgehen, wenn jede
+Zuweisung in einer eigenen Anweisung steht:
+
+| Schreibweise | Verhalten | Stattdessen |
+|---|---|---|
+| `^x := 3` | Syntaxfehler, das Skript wird nicht geladen | `x := 3. ^x` oder `^(x := 3)` |
+| `x + (x := 5)` | Rechnet **ohne Fehlermeldung falsch**: Auch links gilt schon der neue Wert. War `x` vorher 1, ergibt sich 10 statt 6. | `alt := x. x := 5. alt + x` |
+
+Der zweite Fehler betrifft lokale Variablen, die in derselben Anweisung gelesen und danach neu
+zugewiesen werden, auch als Argumente wie in `self von: x bis: (x := 5)` oder wenn die Zuweisung in einem
+Block steht.
+
 **Endlosschleifen und endlose Rekursion** bricht der Server ab. Je Aufruf sind etwa 5 Millionen
 Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufrufe. Auch Blöcke wie in
 `ifTrue: [...]` zählen als Aufruf. Die Meldung enthält `Skript abgebrochen, zu viele ...`.

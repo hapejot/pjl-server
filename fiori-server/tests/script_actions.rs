@@ -66,7 +66,7 @@ async fn request(
 async fn actions_are_advertised_and_apply_only_valid_patches() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
-        dir.path().join("OrderSet.rhai"),
+        dir.path().join("Order.rhai"),
         r#"
         fn action_start(ctx) {
             if ctx.record.status != "planned" { throw "already started"; }
@@ -153,7 +153,7 @@ async fn actions_are_advertised_and_apply_only_valid_patches() {
 fn missing_action_function_is_rejected() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
-        dir.path().join("OrderSet.rhai"),
+        dir.path().join("Order.rhai"),
         "fn action_start(ctx) { ctx }",
     )
     .unwrap();
@@ -166,7 +166,7 @@ fn missing_action_function_is_rejected() {
 async fn action_on_navigation_uses_the_linked_child() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
-        dir.path().join("ChildSet.rhai"),
+        dir.path().join("Child.rhai"),
         "fn action_start(ctx) { ctx.patch.status = \"started\"; ctx }",
     )
     .unwrap();

@@ -72,9 +72,9 @@ Object subclass: PjlJsonObject [
 ]
 
 Object subclass: PjlContext [
-    | set op kind key property payload current query record patch |
-    set [ ^set ]
-    set: value [ set := value. ^set ]
+    | entity op kind key property payload current query record patch |
+    entity [ ^entity ]
+    entity: value [ entity := value. ^entity ]
     op [ ^op ]
     op: value [ op := value. ^op ]
     kind [ ^kind ]
@@ -132,7 +132,7 @@ Object subclass: PjlEntity [
         i := 1.
         [i <= items size] whileTrue: [
             item := PjlContext basicNew.
-            item set: ctx set.
+            item entity: ctx entity.
             item op: ctx op.
             item kind: 'entity'.
             item key: nil.
@@ -249,7 +249,7 @@ fn build_interpreter() -> Result<Interpreter, InterpreterError> {
 }
 
 thread_local! {
-    /// Set und Methode des laufenden Aufrufs als Herkunft der Log-Eintraege.
+    /// Entitaet und Methode des laufenden Aufrufs als Herkunft der Log-Eintraege.
     static LOG_SOURCE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -257,8 +257,8 @@ thread_local! {
 struct LogSource(String);
 
 impl LogSource {
-    fn enter(set: &str, method: &str) -> Self {
-        let source = format!("{set}.{}", method.trim_end_matches(':'));
+    fn enter(entity: &str, method: &str) -> Self {
+        let source = format!("{entity}.{}", method.trim_end_matches(':'));
         Self(LOG_SOURCE.with(|current| current.replace(source)))
     }
 }
@@ -308,7 +308,7 @@ struct Inner {
     scripts: RwLock<BTreeMap<String, String>>,
     errors: RwLock<BTreeMap<String, String>>,
     dir: RwLock<PathBuf>,
-    /// Feldnamen je Set, aus denen die Zugriffsmethoden entstehen.
+    /// Feldnamen je Entitaet, aus denen die Zugriffsmethoden entstehen.
     fields: RwLock<BTreeMap<String, Vec<String>>>,
 }
 
@@ -397,36 +397,40 @@ impl SmalltalkHooks {
         Ok(self.inner.errors.read().unwrap().len())
     }
 
-    /// Legt die Felder je Set fest und laedt die Skripte neu. Jedes Feld bekommt die
+    /// Legt die Felder je Entitaet fest und laedt die Skripte neu. Jedes Feld bekommt die
     /// Methoden `feld` und `feld:`, sofern das Skript sie nicht selbst definiert.
+    /// Skripte mit unzulaessigem Namen sind ein Fehler: Ihre Regeln wuerden sonst
+    /// unbemerkt nicht mehr gelten.
     pub fn set_fields(&self, fields: BTreeMap<String, Vec<String>>) -> anyhow::Result<()> {
         *self.inner.fields.write().unwrap() = fields;
-        self.inner.reload()
+        let misnamed = self.inner.reload()?;
+        anyhow::ensure!(misnamed.is_empty(), "{}", misnamed.join("; "));
+        Ok(())
     }
 
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
-            "sets": self.inner.scripts.read().unwrap().keys().collect::<Vec<_>>(),
+            "entities": self.inner.scripts.read().unwrap().keys().collect::<Vec<_>>(),
             "errors": self.inner.errors.read().unwrap().clone(),
         })
     }
 
-    pub fn has_script(&self, set: &str) -> bool {
-        self.inner.scripts.read().unwrap().contains_key(set)
+    pub fn has_script(&self, entity: &str) -> bool {
+        self.inner.scripts.read().unwrap().contains_key(entity)
     }
 
-    pub fn has_action(&self, set: &str, name: &str) -> bool {
+    pub fn has_action(&self, entity: &str, name: &str) -> bool {
         let x = self.inner.scripts.read().unwrap();
-        let c = x.contains_key(set);
+        let c = x.contains_key(entity);
         if c {
-            trace!("script for set {} found", set);
+            trace!("script for entity {} found", entity);
         } else {
-            warn!("script for set {} not found!", set);
+            warn!("script for entity {} not found!", entity);
             for s in x.keys() {
                 warn!("   {} available", s);
             }
         }
-        c && x.get(set).is_some_and(|source| {
+        c && x.get(entity).is_some_and(|source| {
             let r = source.contains(&format!("action_{name}:"));
             trace!("checking source for action_{name}: -> {r:?}");
             r
@@ -435,11 +439,11 @@ impl SmalltalkHooks {
 
     pub fn before(
         &self,
-        set: &str,
+        entity: &str,
         op: &str,
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        self.before_operation(set, op, payload, None, None)
+        self.before_operation(entity, op, payload, None, None)
             .map(|_| ())
     }
 
@@ -447,27 +451,27 @@ impl SmalltalkHooks {
     /// Beim Aktivieren und Vorbereiten eines Entwurfs enthaelt der nur den Schluessel.
     pub fn before_operation(
         &self,
-        set: &str,
+        entity: &str,
         op: &str,
         payload: &mut serde_json::Value,
         key: Option<serde_json::Value>,
         current: Option<&serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(set) {
+        if !self.inner.scripts.read().unwrap().contains_key(entity) {
             return Ok(None);
         }
-        let mut context = ContextBuilder::new(set, op, "write");
+        let mut context = ContextBuilder::new(entity, op, "write");
         context.payload(payload);
         context.key(key.as_ref());
         context.current(current);
         let receiver = before_receiver(op, key.as_ref());
         let method = format!("before{}:", pascal(op));
-        let result = self.call(set, &method, &context, &receiver)?;
+        let result = self.call(entity, &method, &context, &receiver)?;
         let patch = match receiver {
             Receiver::Record { mode: "patch", .. } => {
                 let patch = context_object_value(result.clone(), "patch").ok_or_else(|| {
                     SmalltalkError::Script(format!(
-                        "{set}.{method} der Datensatz enthaelt einen nicht speicherbaren Wert"
+                        "{entity}.{method} der Datensatz enthaelt einen nicht speicherbaren Wert"
                     ))
                 })?;
                 patch
@@ -483,52 +487,60 @@ impl SmalltalkHooks {
 
     pub fn after(
         &self,
-        set: &str,
+        entity: &str,
         op: &str,
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(set) {
+        if !self.inner.scripts.read().unwrap().contains_key(entity) {
             return Ok(());
         }
-        let mut context = ContextBuilder::new(set, op, "write");
+        let mut context = ContextBuilder::new(entity, op, "write");
         context.payload(payload);
         let receiver = Receiver::Record {
             base: "nil",
             mode: "payload",
         };
-        let result = self.call(set, &format!("after{}:", pascal(op)), &context, &receiver)?;
+        let result = self.call(
+            entity,
+            &format!("after{}:", pascal(op)),
+            &context,
+            &receiver,
+        )?;
         take_payload(result, payload)
     }
 
     pub fn before_read(
         &self,
-        set: &str,
+        entity: &str,
         key: Option<serde_json::Value>,
         query: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(set) {
+        if !self.inner.scripts.read().unwrap().contains_key(entity) {
             return Ok(());
         }
-        let mut context =
-            ContextBuilder::new(set, "read", if key.is_some() { "entity" } else { "list" });
+        let mut context = ContextBuilder::new(
+            entity,
+            "read",
+            if key.is_some() { "entity" } else { "list" },
+        );
         context.key(key.as_ref());
         context.query(query);
-        let result = self.call(set, "beforeRead:", &context, &Receiver::Class)?;
+        let result = self.call(entity, "beforeRead:", &context, &Receiver::Class)?;
         take_query(result, query)
     }
 
     pub fn after_read(
         &self,
-        set: &str,
+        entity: &str,
         kind: &str,
         key: Option<serde_json::Value>,
         property: Option<&str>,
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(set) {
+        if !self.inner.scripts.read().unwrap().contains_key(entity) {
             return Ok(());
         }
-        let mut context = ContextBuilder::new(set, "read", kind);
+        let mut context = ContextBuilder::new(entity, "read", kind);
         context.key(key.as_ref());
         context.property(property);
         context.payload(payload);
@@ -543,26 +555,26 @@ impl SmalltalkHooks {
                 mode: "payload",
             },
         };
-        let result = self.call(set, "afterRead:", &context, &receiver)?;
+        let result = self.call(entity, "afterRead:", &context, &receiver)?;
         take_payload(result, payload)
     }
 
     pub fn action(
         &self,
-        set: &str,
+        entity: &str,
         name: &str,
         record: serde_json::Value,
     ) -> Result<serde_json::Value, SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(set) {
-            return Err(SmalltalkError::Script(format!("{set}: Skript fehlt")));
+        if !self.inner.scripts.read().unwrap().contains_key(entity) {
+            return Err(SmalltalkError::Script(format!("{entity}: Skript fehlt")));
         }
-        let mut context = ContextBuilder::new(set, "action", "entity");
+        let mut context = ContextBuilder::new(entity, "action", "entity");
         context.record(&record);
         let receiver = Receiver::Record {
             base: "ctx record",
             mode: "patch",
         };
-        let result = self.call(set, &format!("action_{name}:"), &context, &receiver)?;
+        let result = self.call(entity, &format!("action_{name}:"), &context, &receiver)?;
         match context_object_value(result, "patch") {
             Some(patch)
                 if patch.is_object() && !patch.as_object().is_some_and(|v| v.is_empty()) =>
@@ -570,19 +582,19 @@ impl SmalltalkHooks {
                 Ok(patch)
             }
             _ => Err(SmalltalkError::Script(format!(
-                "{set}.action_{name}: Die Aktion hat kein Feld geaendert (self oder ctx patch)"
+                "{entity}.action_{name}: Die Aktion hat kein Feld geaendert (self oder ctx patch)"
             ))),
         }
     }
 
     fn call(
         &self,
-        set: &str,
+        entity: &str,
         method: &str,
         context: &ContextBuilder,
         receiver: &Receiver,
     ) -> Result<Value, SmalltalkError> {
-        let class = set;
+        let class = entity;
         let (declarations, statements) = context.build();
         let mut source = format!(
             "| ctx payload {} | ctx := PjlContext basicNew. ",
@@ -598,18 +610,18 @@ impl SmalltalkHooks {
             Receiver::Class => format!("^PjlEntity pjlResult: ({class} {method} ctx) or: ctx"),
             Receiver::EachRecord => format!("^{class} pjlReadList: ctx"),
         });
-        let _source = LogSource::enter(set, method);
+        let _source = LogSource::enter(entity, method);
         self.inner
             .interpreter
             .read()
             .unwrap()
             .eval(&source)
-            .map_err(|e| SmalltalkError::Script(format!("{set}.{method}: {e}")))
+            .map_err(|e| SmalltalkError::Script(format!("{entity}.{method}: {e}")))
     }
 }
 
 struct ContextBuilder {
-    set: String,
+    entity: String,
     op: String,
     kind: String,
     key: Option<serde_json::Value>,
@@ -621,9 +633,9 @@ struct ContextBuilder {
 }
 
 impl ContextBuilder {
-    fn new(set: &str, op: &str, kind: &str) -> Self {
+    fn new(entity: &str, op: &str, kind: &str) -> Self {
         Self {
-            set: set.to_string(),
+            entity: entity.to_string(),
             op: op.to_string(),
             kind: kind.to_string(),
             key: None,
@@ -665,8 +677,8 @@ impl ContextBuilder {
         let mut counter = 0usize;
 
         statements.push_str(&format!(
-            "ctx set: {}. ctx op: {}. ctx kind: {}. ",
-            smalltalk_primitive(&self.set),
+            "ctx entity: {}. ctx op: {}. ctx kind: {}. ",
+            smalltalk_primitive(&self.entity),
             smalltalk_primitive(&self.op),
             smalltalk_primitive(&self.kind),
         ));
@@ -904,21 +916,25 @@ fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, Smalltalk
     }
 }
 
-/// Ergaenzt `feld` und `feld:` in der Klasse des Sets. Vorhandene Methoden bleiben, auch
+/// Ergaenzt `feld` und `feld:` in der Klasse der Entitaet. Vorhandene Methoden bleiben, auch
 /// geerbte: Ein Feld `class` oder `size` ist nur ueber `at:` erreichbar.
-fn define_accessors(interpreter: &Interpreter, set: &str, fields: &[String]) -> Result<(), String> {
+fn define_accessors(
+    interpreter: &Interpreter,
+    entity: &str,
+    fields: &[String],
+) -> Result<(), String> {
     let class = |name: &str| {
         interpreter
             .eval(&format!("^{name}"))
             .map_err(|e| e.to_string())
     };
-    let entity = class(set)?;
+    let class_value = class(entity)?;
     let root = class("PjlEntity")?;
-    if !matches!(entity, Value::Class(_)) {
-        return Err(format!("Klasse {set} fehlt"));
+    if !matches!(class_value, Value::Class(_)) {
+        return Err(format!("Klasse {entity} fehlt"));
     }
-    if Execution::lookup_method(entity.clone(), "pjlContext:base:mode:").is_err() {
-        return Err(format!("{set} muss von PjlEntity erben"));
+    if Execution::lookup_method(class_value.clone(), "pjlContext:base:mode:").is_err() {
+        return Err(format!("{entity} muss von PjlEntity erben"));
     }
     let mut source = String::new();
     for field in fields.iter().filter(|field| is_identifier(field)) {
@@ -932,9 +948,9 @@ fn define_accessors(interpreter: &Interpreter, set: &str, fields: &[String]) -> 
         ] {
             if Execution::lookup_method(root.clone(), selector).is_ok() {
                 warn!(
-                    "{set}: Feld '{field}' ist nur ueber at: erreichbar, {selector} ist eine Methode von Object"
+                    "{entity}: Feld '{field}' ist nur ueber at: erreichbar, {selector} ist eine Methode von Object"
                 );
-            } else if Execution::lookup_method(entity.clone(), selector).is_err() {
+            } else if Execution::lookup_method(class_value.clone(), selector).is_err() {
                 source.push_str(&method);
             }
         }
@@ -943,7 +959,7 @@ fn define_accessors(interpreter: &Interpreter, set: &str, fields: &[String]) -> 
         return Ok(());
     }
     interpreter
-        .load_source(&format!("{set} extend [\n{source}]\n"))
+        .load_source(&format!("{entity} extend [\n{source}]\n"))
         .map_err(|e| e.to_string())
 }
 
@@ -953,8 +969,31 @@ fn is_identifier(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Ein Skript heisst wie seine Entitaet. Meldet Namen mit dem frueheren Zusatz `Set`.
+fn outdated_name(name: &str, fields: &BTreeMap<String, Vec<String>>) -> Option<String> {
+    let entity = name.strip_suffix("Set")?;
+    (!fields.contains_key(name) && fields.contains_key(entity)).then(|| {
+        format!(
+            "{name}.st: Skript und Klasse heissen wie die Entitaet, bitte in {entity} umbenennen"
+        )
+    })
+}
+
+/// Meldet Skripte, die eine Klasse des Interpreters ersetzen wuerden, z. B. `Point`.
+fn replaces_builtin(interpreter: &Interpreter, name: &str, source: &str) -> Option<String> {
+    let words: Vec<&str> = source.split_whitespace().collect();
+    let defines = words
+        .windows(2)
+        .any(|pair| pair[0] == "subclass:" && pair[1] == name);
+    (defines && is_identifier(name) && matches!(interpreter.eval(&format!("^{name}")), Ok(Value::Class(_))))
+        .then(|| {
+            format!("{name}.st: {name} ist eine Klasse der Smalltalk-Umgebung, bitte die Entitaet umbenennen oder Rhai verwenden")
+        })
+}
+
 impl Inner {
-    fn reload(&self) -> anyhow::Result<()> {
+    /// Liefert die Meldungen zu unzulaessigen Skriptnamen; alle Fehler stehen im Status.
+    fn reload(&self) -> anyhow::Result<Vec<String>> {
         let dir = self.dir.read().unwrap().clone();
         let names = std::fs::read_dir(&dir)?
             .filter_map(|entry| entry.ok())
@@ -965,10 +1004,10 @@ impl Inner {
         let mut sources = BTreeMap::new();
         let mut errors = BTreeMap::new();
         for name in names {
-            let set = stem(&name).unwrap_or(&name);
+            let entity = stem(&name).unwrap_or(&name);
             match std::fs::read_to_string(dir.join(&name)) {
                 Ok(source) => {
-                    sources.insert(set.to_string(), source);
+                    sources.insert(entity.to_string(), source);
                 }
                 Err(error) => {
                     errors.insert(name, error.to_string());
@@ -980,16 +1019,24 @@ impl Inner {
         interpreter
             .load_source(BRIDGE_SOURCE)
             .map_err(|e| anyhow::anyhow!(e))?;
-        for (set, source) in &sources {
+        let mut misnamed = Vec::new();
+        for (entity, source) in &sources {
+            let message = outdated_name(entity, &self.fields.read().unwrap())
+                .or_else(|| replaces_builtin(&interpreter, entity, source));
+            if let Some(message) = message {
+                errors.insert(format!("{entity}.st"), message.clone());
+                misnamed.push(message);
+                continue;
+            }
             if let Err(error) = interpreter.load_source(source) {
-                errors.insert(format!("{set}.st"), error.to_string());
+                errors.insert(format!("{entity}.st"), error.to_string());
             }
         }
         if errors.is_empty() {
-            for (set, fields) in self.fields.read().unwrap().iter() {
-                if sources.contains_key(set) {
-                    if let Err(error) = define_accessors(&interpreter, set, fields) {
-                        errors.insert(format!("{set}.st"), error);
+            for (entity, fields) in self.fields.read().unwrap().iter() {
+                if sources.contains_key(entity) {
+                    if let Err(error) = define_accessors(&interpreter, entity, fields) {
+                        errors.insert(format!("{entity}.st"), error);
                     }
                 }
             }
@@ -1002,7 +1049,7 @@ impl Inner {
         } else {
             *self.errors.write().unwrap() = errors;
         }
-        Ok(())
+        Ok(misnamed)
     }
 }
 
@@ -1015,9 +1062,9 @@ mod tests {
     fn smalltalk_hook_mutates_payload_and_handles_action() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
-            dir.path().join("AccountSet.st"),
+            dir.path().join("Account.st"),
             r#"
-PjlEntity subclass: AccountSet [
+PjlEntity subclass: Account [
     beforeCreate: ctx [
         ctx payload at: 'Name' put: 'Firmenname'.
         ^ctx
@@ -1035,11 +1082,11 @@ PjlEntity subclass: AccountSet [
 
         let hooks = SmalltalkHooks::load(dir.path()).unwrap();
         let mut payload = serde_json::json!({"Name": "abc"});
-        hooks.before("AccountSet", "create", &mut payload).unwrap();
+        hooks.before("Account", "create", &mut payload).unwrap();
         assert_eq!(payload["Name"], "Firmenname");
 
         let record = serde_json::json!({"status": "Geplant"});
-        let patch = hooks.action("AccountSet", "starten", record).unwrap();
+        let patch = hooks.action("Account", "starten", record).unwrap();
         assert_eq!(patch["status"], "In Bearbeitung");
     }
 
@@ -1060,9 +1107,9 @@ PjlEntity subclass: AccountSet [
     fn application_log_writes_level_source_and_value() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
-            dir.path().join("LogSet.st"),
+            dir.path().join("Log.st"),
             r#"
-PjlEntity subclass: LogSet [
+PjlEntity subclass: Log [
     beforeCreate: ctx [
         ApplicationLog info: 'Größe ', (ctx payload at: 'name').
         ApplicationLog warning: 9.5.
@@ -1097,15 +1144,15 @@ PjlEntity subclass: LogSet [
             .finish();
         tracing::subscriber::with_default(subscriber, || {
             let mut payload = serde_json::json!({"name": "a\nb"});
-            hooks.before("LogSet", "create", &mut payload).unwrap();
+            hooks.before("Log", "create", &mut payload).unwrap();
             // Protokollieren veraendert die Daten nicht.
             assert_eq!(payload, serde_json::json!({"name": "a\nb"}));
             // Eintraege vor einem Abbruch bleiben erhalten.
             hooks
-                .before("LogSet", "draft_activate", &mut payload)
+                .before("Log", "draft_activate", &mut payload)
                 .unwrap_err();
             hooks
-                .action("LogSet", "starten", serde_json::json!({}))
+                .action("Log", "starten", serde_json::json!({}))
                 .unwrap();
         });
         let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
@@ -1116,15 +1163,15 @@ PjlEntity subclass: LogSet [
         assert_eq!(
             lines,
             [
-                ("INFO", "LogSet.beforeCreate: Größe a\\nb"),
-                ("WARN", "LogSet.beforeCreate: 9.5"),
-                ("INFO", "LogSet.beforeCreate: null"),
-                ("INFO", r#"LogSet.beforeCreate: {"name":"a\nb"}"#),
-                ("INFO", "LogSet.beforeCreate: <nicht darstellbares Objekt>"),
-                ("INFO", "LogSet.beforeCreate: eins"),
-                ("INFO", "LogSet.beforeCreate: zwei"),
-                ("ERROR", "LogSet.beforeDraftActivate: abgelehnt"),
-                ("INFO", "LogSet.action_starten: Aktion"),
+                ("INFO", "Log.beforeCreate: Größe a\\nb"),
+                ("WARN", "Log.beforeCreate: 9.5"),
+                ("INFO", "Log.beforeCreate: null"),
+                ("INFO", r#"Log.beforeCreate: {"name":"a\nb"}"#),
+                ("INFO", "Log.beforeCreate: <nicht darstellbares Objekt>"),
+                ("INFO", "Log.beforeCreate: eins"),
+                ("INFO", "Log.beforeCreate: zwei"),
+                ("ERROR", "Log.beforeDraftActivate: abgelehnt"),
+                ("INFO", "Log.action_starten: Aktion"),
             ]
         );
         assert!(LOG_SOURCE.with(|source| source.borrow().is_empty()));
@@ -1153,7 +1200,7 @@ PjlEntity subclass: LogSet [
         let dir = tempfile::tempdir().unwrap();
         let hooks = SmalltalkHooks::load(dir.path()).unwrap();
         let mut payload = serde_json::json!({"a": 1});
-        hooks.before("OtherSet", "create", &mut payload).unwrap();
+        hooks.before("Other", "create", &mut payload).unwrap();
         assert_eq!(payload, serde_json::json!({"a": 1}));
     }
 
@@ -1172,7 +1219,7 @@ PjlEntity subclass: LogSet [
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../poc-crm/scripts");
         let hooks = SmalltalkHooks::load(dir).unwrap();
         assert_eq!(hooks.status()["errors"], serde_json::json!({}));
-        assert!(hooks.has_script("AccountSet"));
+        assert!(hooks.has_script("Account"));
     }
 
     // Eigene Regeln statt des Demo-Skripts, damit Aenderungen dort den Test nicht brechen.
@@ -1180,9 +1227,9 @@ PjlEntity subclass: LogSet [
     fn account_rules_change_payload_and_validate_draft() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
-            dir.path().join("AccountSet.st"),
+            dir.path().join("Account.st"),
             r#"
-PjlEntity subclass: AccountSet [
+PjlEntity subclass: Account [
     beforeCreate: ctx [
         ctx payload at: 'name' put: 'Firmenname'.
         ^ctx
@@ -1202,7 +1249,7 @@ PjlEntity subclass: AccountSet [
         let hooks = SmalltalkHooks::load(dir.path()).unwrap();
 
         let mut payload = serde_json::json!({"name": "Alt"});
-        hooks.before("AccountSet", "create", &mut payload).unwrap();
+        hooks.before("Account", "create", &mut payload).unwrap();
         assert_eq!(payload["name"], "Firmenname");
 
         // Die Regel greift erst bei der Aktivierung, Prepare bleibt frei.
@@ -1211,7 +1258,7 @@ PjlEntity subclass: AccountSet [
         let mut payload = serde_json::json!({});
         hooks
             .before_operation(
-                "AccountSet",
+                "Account",
                 "draft_prepare",
                 &mut payload,
                 None,
@@ -1220,7 +1267,7 @@ PjlEntity subclass: AccountSet [
             .unwrap();
         let activation_error = hooks
             .before_operation(
-                "AccountSet",
+                "Account",
                 "draft_activate",
                 &mut payload,
                 None,
@@ -1237,7 +1284,7 @@ PjlEntity subclass: AccountSet [
         let current = serde_json::json!({"draft": draft});
         hooks
             .before_operation(
-                "AccountSet",
+                "Account",
                 "draft_activate",
                 &mut payload,
                 None,
@@ -1247,7 +1294,7 @@ PjlEntity subclass: AccountSet [
     }
 
     const SELF_SCRIPT: &str = r#"
-PjlEntity subclass: OfferSet [
+PjlEntity subclass: Offer [
     region [ ^'Region ', (self at: 'region') ]
     beforeCreate: ctx [ self title = nil ifTrue: [self title: 'Neu'] ]
     beforePatch: ctx [
@@ -1260,7 +1307,7 @@ PjlEntity subclass: OfferSet [
     beforeDelete: ctx [ self error: 'Gesperrt: ', self title ]
     beforeDraftEdit: ctx [ self title: 'x' ]
     afterRead: ctx [ self city: '***' ]
-    OfferSet class >> beforeRead: ctx [ ctx query at: 'top' put: 5 ]
+    Offer class >> beforeRead: ctx [ ctx query at: 'top' put: 5 ]
     action_close: ctx [ self title: self title, ' zu' ]
     action_nothing: ctx [ ]
 ]
@@ -1268,11 +1315,11 @@ PjlEntity subclass: OfferSet [
 
     fn self_hooks(script: &str) -> (tempfile::TempDir, SmalltalkHooks) {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("OfferSet.st"), script).unwrap();
+        fs::write(dir.path().join("Offer.st"), script).unwrap();
         let hooks = SmalltalkHooks::load(dir.path()).unwrap();
         let fields = ["ID", "title", "city", "region", "size"].map(String::from);
         hooks
-            .set_fields(BTreeMap::from([("OfferSet".to_string(), fields.to_vec())]))
+            .set_fields(BTreeMap::from([("Offer".to_string(), fields.to_vec())]))
             .unwrap();
         assert_eq!(hooks.status()["errors"], serde_json::json!({}));
         (dir, hooks)
@@ -1284,7 +1331,7 @@ PjlEntity subclass: OfferSet [
         let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
 
         let mut payload = json("{}");
-        hooks.before("OfferSet", "create", &mut payload).unwrap();
+        hooks.before("Offer", "create", &mut payload).unwrap();
         assert_eq!(payload, json(r#"{"title":"Neu"}"#));
 
         // Patch: neue Werte vor gespeicherten, und zwar aus der adressierten Variante.
@@ -1294,7 +1341,7 @@ PjlEntity subclass: OfferSet [
         let draft_key = json(r#"{"ID":"1","IsActiveEntity":false}"#);
         let mut payload = json(r#"{"city":"Ulm"}"#);
         let run = |op: &str, key: &serde_json::Value, payload: &mut serde_json::Value| {
-            hooks.before_operation("OfferSet", op, payload, Some(key.clone()), Some(&current))
+            hooks.before_operation("Offer", op, payload, Some(key.clone()), Some(&current))
         };
         assert_eq!(run("patch", &draft_key, &mut payload).unwrap(), None);
         assert_eq!(payload, json(r#"{"city":"Ulm","region":"Ulm/Entwurf"}"#));
@@ -1317,10 +1364,10 @@ PjlEntity subclass: OfferSet [
         );
 
         let patch = hooks
-            .action("OfferSet", "close", json(r#"{"title":"A"}"#))
+            .action("Offer", "close", json(r#"{"title":"A"}"#))
             .unwrap();
         assert_eq!(patch, json(r#"{"title":"A zu"}"#));
-        let error = hooks.action("OfferSet", "nothing", json("{}")).unwrap_err();
+        let error = hooks.action("Offer", "nothing", json("{}")).unwrap_err();
         assert!(error.to_string().contains("kein Feld geaendert"), "{error}");
     }
 
@@ -1328,12 +1375,12 @@ PjlEntity subclass: OfferSet [
     fn self_is_each_record_when_reading() {
         let (_dir, hooks) = self_hooks(SELF_SCRIPT);
         let mut query = serde_json::json!({"top": 1});
-        hooks.before_read("OfferSet", None, &mut query).unwrap();
+        hooks.before_read("Offer", None, &mut query).unwrap();
         assert_eq!(query["top"], 5);
 
         let mut list = serde_json::json!([{"ID": "1", "city": "A"}, {"ID": "2", "city": "B"}]);
         hooks
-            .after_read("OfferSet", "list", None, None, &mut list)
+            .after_read("Offer", "list", None, None, &mut list)
             .unwrap();
         assert_eq!(
             list,
@@ -1341,7 +1388,7 @@ PjlEntity subclass: OfferSet [
         );
         let mut empty = serde_json::json!([]);
         hooks
-            .after_read("OfferSet", "list", None, None, &mut empty)
+            .after_read("Offer", "list", None, None, &mut empty)
             .unwrap();
         assert_eq!(empty, serde_json::json!([]));
 
@@ -1351,7 +1398,7 @@ PjlEntity subclass: OfferSet [
             let mut value = serde_json::json!("B");
             hooks
                 .after_read(
-                    "OfferSet",
+                    "Offer",
                     "property",
                     Some(key.clone()),
                     Some(property),
@@ -1366,8 +1413,8 @@ PjlEntity subclass: OfferSet [
     fn list_hook_can_remove_records_and_old_before_read_still_works() {
         let (_dir, hooks) = self_hooks(
             r#"
-PjlEntity subclass: OfferSet [
-    OfferSet class >> afterReadList: ctx [
+PjlEntity subclass: Offer [
+    Offer class >> afterReadList: ctx [
         ctx payload: (ctx payload select: [:satz | (satz at: 'city') = 'A'])
     ]
     beforeRead: ctx [ ctx query at: 'top' put: 7. ^ctx ]
@@ -1376,11 +1423,11 @@ PjlEntity subclass: OfferSet [
         );
         let mut list = serde_json::json!([{"city": "A"}, {"city": "B"}]);
         hooks
-            .after_read("OfferSet", "list", None, None, &mut list)
+            .after_read("Offer", "list", None, None, &mut list)
             .unwrap();
         assert_eq!(list, serde_json::json!([{"city": "A"}]));
         let mut query = serde_json::json!({});
-        hooks.before_read("OfferSet", None, &mut query).unwrap();
+        hooks.before_read("Offer", None, &mut query).unwrap();
         assert_eq!(query["top"], 7);
     }
 
@@ -1388,7 +1435,7 @@ PjlEntity subclass: OfferSet [
     fn accessors_respect_script_and_object_methods() {
         let (_dir, hooks) = self_hooks(
             r#"
-PjlEntity subclass: OfferSet [
+PjlEntity subclass: Offer [
     region [ ^'eigene' ]
     beforeCreate: ctx [
         self title: self region.
@@ -1398,8 +1445,34 @@ PjlEntity subclass: OfferSet [
 "#,
         );
         let mut payload = serde_json::json!({"region": "Nord", "size": 3});
-        hooks.before("OfferSet", "create", &mut payload).unwrap();
+        hooks.before("Offer", "create", &mut payload).unwrap();
         assert_eq!(payload["title"], "eigene");
         assert_eq!(payload["city"], 3);
+    }
+
+    #[test]
+    fn misnamed_scripts_are_reported() {
+        let load = |name: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let source = format!("PjlEntity subclass: {name} [ beforeCreate: ctx [ ] ]");
+            fs::write(dir.path().join(format!("{name}.st")), source).unwrap();
+            let hooks = SmalltalkHooks::load(dir.path()).unwrap();
+            let fields = ["Offer", "Point", "DataSet"].map(|name| (name.to_string(), vec![]));
+            let result = hooks.set_fields(BTreeMap::from(fields));
+            (result.map_err(|e| e.to_string()), hooks.status())
+        };
+        let (result, status) = load("OfferSet");
+        assert!(result.unwrap_err().contains("bitte in Offer umbenennen"));
+        assert!(status["errors"]["OfferSet.st"].is_string());
+        let (result, _) = load("Point");
+        assert!(
+            result
+                .unwrap_err()
+                .contains("Klasse der Smalltalk-Umgebung")
+        );
+        // Eine Entitaet darf selbst auf Set enden, Hilfsklassen heissen beliebig.
+        for name in ["Offer", "DataSet", "HelperSet"] {
+            assert_eq!(load(name).0, Ok(()), "{name}");
+        }
     }
 }

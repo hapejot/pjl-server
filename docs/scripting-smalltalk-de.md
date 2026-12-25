@@ -41,8 +41,8 @@ Alle Beispiele verwenden die Entität `Offer` (Angebot) mit diesen Feldern:
 
 ### Datei und Klasse
 
-Ein Skript liegt unter `<MODEL_ROOT>/scripts/<Entität>Set.st`. Die Klasse heißt wie die Datei, für
-`Offer` also `OfferSet`. Der Server ruft je Ereignis eine Methode auf. `self` ist dabei der
+Ein Skript liegt unter `<MODEL_ROOT>/scripts/<Entität>.st`. Datei und Klasse heißen wie die Entität,
+hier also `Offer.st` und `Offer`. Der Server ruft je Ereignis eine Methode auf. `self` ist dabei der
 betroffene Datensatz, `ctx` enthält die Einzelheiten der Operation. `^ctx` am Ende ist erlaubt, aber
 nicht nötig.
 
@@ -61,7 +61,7 @@ Erst das Sichern aktiviert den Entwurf.
 ### `self` ist der Datensatz
 
 ```smalltalk
-PjlEntity subclass: OfferSet [
+PjlEntity subclass: Offer [
 
     beforeCreate: ctx [
         self region = nil ifTrue: [self region: 'Nord']
@@ -105,8 +105,8 @@ Warnung in das Log.
 Drei Besonderheiten:
 
 * **`beforeRead:`** läuft, bevor es einen Satz gibt. Die Methode gehört deshalb auf die Klassenseite:
-  `OfferSet class >> beforeRead: ctx [ ... ]`. Dort ist `self` die Klasse.
-* **Ganze Listen:** `OfferSet class >> afterReadList: ctx [ ... ]` bekommt alle Sätze auf einmal in
+  `Offer class >> beforeRead: ctx [ ... ]`. Dort ist `self` die Klasse.
+* **Ganze Listen:** `Offer class >> afterReadList: ctx [ ... ]` bekommt alle Sätze auf einmal in
   `ctx payload` und darf Sätze entfernen. Danach folgt `afterRead:` für jeden verbliebenen Satz.
 * **Einzelne Eigenschaft:** Liest ein Client nur ein Feld (`ctx kind = 'property'`), kennt `self` in
   `afterRead:` nur dieses Feld und den Schlüssel.
@@ -124,7 +124,7 @@ Die Beispiele ab Abschnitt 2 arbeiten noch direkt mit `ctx`. Diese Schreibweise 
 | `ctx current at: 'draft'` | gespeicherter Entwurf oder `nil` |
 | `ctx current at: 'active'` | gespeicherter aktiver Satz oder `nil` |
 | `ctx key` | Schlüssel mit `ID` und `IsActiveEntity`; beim Anlegen meist `nil` |
-| `ctx set`, `ctx op` | Name des Sets und der Operation, z. B. `'OfferSet'` und `'patch'` |
+| `ctx entity`, `ctx op` | Name der Entität und der Operation, z. B. `'Offer'` und `'patch'` |
 
 Der Inhalt von `ctx payload` hängt vom Ereignis ab:
 
@@ -234,10 +234,10 @@ Verfügung, auch in Aktionen:
 | `ApplicationLog warning: ...` | `WARN` | auffällig, aber kein Abbruch |
 | `ApplicationLog error: ...` | `ERROR` | Fehler; **bricht die Operation nicht ab** |
 
-Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+Datei `<MODEL_ROOT>/scripts/Offer.st`:
 
 ```smalltalk
-AppEntity subclass: OfferSet [
+AppEntity subclass: Offer [
 
     beforePatch: ctx [
         (self hat: 'city' in: ctx payload)
@@ -264,7 +264,7 @@ AppEntity subclass: OfferSet [
 
 ### Ergebnis
 
-Set und Methode ergänzt der Server selbst. Die Einträge erscheinen mit dem Ziel
+Entität und Methode ergänzt der Server selbst. Die Einträge erscheinen mit dem Ziel
 `smalltalk_hooks::script` in der Server-Ausgabe. Die letzten 500 Log-Einträge liefert der Server auch
 über HTTP:
 
@@ -274,7 +274,7 @@ curl "http://<server>/status/logs?limit=50"
 
 ```json
 { "level": "INFO", "target": "smalltalk_hooks::script",
-  "message": "OfferSet.beforePatch: Stadt wurde geändert" }
+  "message": "Offer.beforePatch: Stadt wurde geändert" }
 ```
 
 Jeder Eintrag enthält zusätzlich den Zeitstempel `ts_ms`.
@@ -313,10 +313,10 @@ Fehlermeldung an die Oberfläche. Entscheidend ist der Zeitpunkt der Prüfung:
 * **Beim Sichern** (`beforeDraftActivate:`) prüft man Pflichtfelder und alles, was vom Zusammenspiel
   mehrerer Felder abhängt. Während der Eingabe ist ein Entwurf naturgemäß noch unvollständig.
 
-Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+Datei `<MODEL_ROOT>/scripts/Offer.st`:
 
 ```smalltalk
-AppEntity subclass: OfferSet [
+AppEntity subclass: Offer [
 
     beforeCreate: ctx [
         self pruefeMenge: ctx.
@@ -431,10 +431,10 @@ speichert der Server mit. Jede Ergänzung folgt demselben Ablauf:
 2. Alle Quellwerte lesen, auch die nicht geänderten. Das übernimmt `wert:in:`.
 3. Das Ergebnis mit `ctx payload at: ... put: ...` setzen.
 
-Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+Datei `<MODEL_ROOT>/scripts/Offer.st`:
 
 ```smalltalk
-AppEntity subclass: OfferSet [
+AppEntity subclass: Offer [
 
     beforeCreate: ctx [
         self ergaenze: ctx.
@@ -539,10 +539,10 @@ nach einem Neustart des Servers.
 Dieses Skript verbindet die drei Lösungen. Es setzt `00_Basis.st` aus Abschnitt 2 voraus. Die
 Reihenfolge ist wichtig: erst prüfen, dann ergänzen.
 
-Datei `<MODEL_ROOT>/scripts/OfferSet.st`:
+Datei `<MODEL_ROOT>/scripts/Offer.st`:
 
 ```smalltalk
-AppEntity subclass: OfferSet [
+AppEntity subclass: Offer [
 
     "--- Ereignisse ---"
 
@@ -633,7 +633,7 @@ Lehrbuch oder aus `smalltalk-hooks/resources/` funktionieren deshalb nicht immer
 | `PjlJsonObject new` | Fehler | `PjlJsonObject basicNew`, danach `initialize` |
 | `3 printString`, `3 asString` | Fehler | fester Text; im Log `ApplicationLog info: 3` |
 | `'12' asNumber` | Fehler | `self zahl: '12'` |
-| `asUppercase`, `asLowercase`, `trimSeparators` | Fehler | Logik des Sets in Rhai |
+| `asUppercase`, `asLowercase`, `trimSeparators` | Fehler | Logik der Entität in Rhai |
 | `[...] on: Error do: [...]` | Fehler | Werte vorher prüfen |
 | `Date today`, `DateTime now` | Fehler | kein Ersatz in Smalltalk |
 | `x displayNl`, `x printNl` | Fehler | `ApplicationLog info: x` (Abschnitt 3) |
@@ -649,7 +649,7 @@ die Anfrage dauerhaft.
 
 1. Skript speichern. Der Server lädt geänderte `.st`-Dateien automatisch neu.
 2. Status abfragen: `curl http://<server>/status`. Unter `smalltalk` steht, welche Skripte geladen
-   sind (`sets`) und welche Fehler es gibt (`errors`).
+   sind (`entities`) und welche Fehler es gibt (`errors`).
 3. Eingabe in der App ausführen und Ergebnis oder Fehlermeldung prüfen.
 4. Bei Bedarf das Log ansehen: `curl "http://<server>/status/logs?limit=50"`.
 
@@ -657,6 +657,8 @@ die Anfrage dauerhaft.
 |---|---|
 | Änderung wirkt nicht | Syntaxfehler: Beim Nachladen bleibt die vorherige Version **aller** Smalltalk-Skripte aktiv. `errors` im Status prüfen. |
 | Nach dem Start läuft kein Smalltalk-Skript | Eine fehlerhafte Datei verhindert beim Start das Laden **aller** Smalltalk-Skripte. |
+| Server startet nicht: `... bitte in Offer umbenennen` | Das Skript heißt noch `OfferSet.st`. Datei und Klasse ohne `Set` benennen. |
+| `... ist eine Klasse der Smalltalk-Umgebung` | Die Entität heißt wie eine vorhandene Klasse, z. B. `Point`. Entität umbenennen oder das Skript in Rhai schreiben. |
 | Methode wird nie aufgerufen | Dateiname, Klassenname oder Methodenname weicht ab. Auf den Doppelpunkt achten: `beforePatch:`. |
 | `... does not understand #...` | Methode gibt es in dieser Umgebung nicht, oder der Empfänger ist `nil`. |
 | `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | Im Payload steht ein nicht speicherbarer Wert, z. B. eine `OrderedCollection`. |

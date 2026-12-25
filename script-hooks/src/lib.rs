@@ -1,6 +1,6 @@
-//! Rhai-Skripte als Hooks pro Entity Set.
+//! Rhai-Skripte als Hooks pro Entitaet.
 //!
-//! Verzeichnis mit einer Datei `<set>.rhai` je Entity Set. Eine Datei definiert
+//! Verzeichnis mit einer Datei `<entity>.rhai` je Entitaet. Eine Datei definiert
 //! beliebig viele der Funktionen `before_<op>` / `after_<op>` (Schreiben) und
 //! `before_read` / `after_read` (Lesen). Fehlende Funktionen bedeuten "kein Hook".
 //!
@@ -8,7 +8,7 @@
 //! werden Aenderungen uebernommen. Ein `throw "..."` bricht den Request ab.
 //!
 //! `ctx` enthaelt:
-//! * `set`, `op`, `kind` (`"entity"`, `"list"`, `"property"`, `"write"`)
+//! * `entity`, `op`, `kind` (`"entity"`, `"list"`, `"property"`, `"write"`)
 //! * `key` (`#{ ID, IsActiveEntity }` oder `()`)
 //! * `property` (nur bei `kind == "property"`)
 //! * `payload` (Datensatz als Map, Liste bei `kind == "list"`, sonst Wert)
@@ -77,8 +77,10 @@ struct Inner {
     scripts: RwLock<HashMap<String, Arc<Script>>>,
     /// Komponenten-Skripte, Schluessel `components/<name>`.
     components: RwLock<HashMap<String, Arc<Script>>>,
-    /// Entitaetsset -> gebundene Komponenten (laufen vor dem Entitaetsskript).
+    /// Entitaet -> gebundene Komponenten (laufen vor dem Entitaetsskript).
     bindings: RwLock<HashMap<String, Vec<Binding>>>,
+    /// Bekannte Entitaeten, um falsch benannte Skripte zu melden.
+    entities: RwLock<HashSet<String>>,
     errors: RwLock<BTreeMap<String, String>>,
     reloads: AtomicU64,
 }
@@ -151,12 +153,12 @@ impl ScriptHooks {
         })
     }
 
-    /// Bindet ein Komponenten-Skript an eine Entitaetsmenge. Die Funktionen
+    /// Bindet ein Komponenten-Skript an eine Entitaet. Die Funktionen
     /// `before_create`/`before_patch` des Komponenten-Skripts laufen vor dem
     /// Entitaetsskript und bekommen `(ctx, config)`. Das Skript muss existieren.
     pub fn bind_component(
         &self,
-        set: &str,
+        entity: &str,
         script: &str,
         config: Value,
     ) -> Result<(), ScriptError> {
@@ -170,7 +172,7 @@ impl ScriptHooks {
             .bindings
             .write()
             .unwrap()
-            .entry(set.to_string())
+            .entry(entity.to_string())
             .or_default()
             .push(Binding {
                 script: script.to_string(),
@@ -179,81 +181,89 @@ impl ScriptHooks {
         Ok(())
     }
 
+    /// Legt die bekannten Entitaeten fest. Ein Skript mit dem frueheren Zusatz `Set` ist
+    /// ein Fehler: Seine Regeln wuerden sonst unbemerkt nicht mehr gelten.
+    pub fn set_entities(&self, entities: HashSet<String>) -> anyhow::Result<()> {
+        *self.inner.entities.write().unwrap() = entities;
+        self.inner.reload();
+        check_errors(&self.inner)
+    }
+
     /// Laedt alle Skripte neu. Gibt die Anzahl der Fehler zurueck.
     pub fn reload(&self) -> usize {
         self.inner.reload();
         self.inner.errors.read().unwrap().len()
     }
 
-    /// Prueft, ob fuer das Set ein Skript geladen ist.
-    pub fn has_script(&self, set: &str) -> bool {
-        self.inner.scripts.read().unwrap().contains_key(set)
+    /// Prueft, ob fuer die Entitaet ein Skript geladen ist.
+    pub fn has_script(&self, entity: &str) -> bool {
+        self.inner.scripts.read().unwrap().contains_key(entity)
     }
 
-    /// Prueft, ob eine Aktion im Set-Skript vorhanden ist.
-    pub fn has_action(&self, set: &str, name: &str) -> bool {
+    /// Prueft, ob eine Aktion im Skript der Entitaet vorhanden ist.
+    pub fn has_action(&self, entity: &str, name: &str) -> bool {
         self.inner
             .scripts
             .read()
             .unwrap()
-            .get(set)
+            .get(entity)
             .is_some_and(|script| script.functions.contains(&format!("action_{name}")))
     }
 
     /// Fuehrt eine Aktion aus und liefert deren Patch fuer den gebundenen Satz.
-    pub fn action(&self, set: &str, name: &str, record: Value) -> Result<Value, ScriptError> {
+    pub fn action(&self, entity: &str, name: &str, record: Value) -> Result<Value, ScriptError> {
         let function = format!("action_{name}");
-        let ctx = json!({"set": set, "record": record, "patch": {}});
+        let ctx = json!({"entity": entity, "record": record, "patch": {}});
         let result = self
-            .call(set, &function, ctx)?
-            .ok_or_else(|| ScriptError::Script(format!("{set}.{function}: Aktion fehlt")))?;
+            .call(entity, &function, ctx)?
+            .ok_or_else(|| ScriptError::Script(format!("{entity}.{function}: Aktion fehlt")))?;
         match result.get("patch") {
             Some(Value::Object(patch)) if !patch.is_empty() => Ok(Value::Object(patch.clone())),
             _ => Err(ScriptError::Script(format!(
-                "{set}.{function}: ctx.patch muss ein nichtleeres Objekt sein"
+                "{entity}.{function}: ctx.patch muss ein nichtleeres Objekt sein"
             ))),
         }
     }
 
-    /// Stand fuer den Status (Sets, Funktionen, Fehler).
+    /// Stand fuer den Status (Entitaeten, Funktionen, Fehler).
     pub fn status(&self) -> Value {
         let scripts = self.inner.scripts.read().unwrap();
-        let mut sets = serde_json::Map::new();
+        let mut entities = serde_json::Map::new();
         for (name, script) in scripts.iter() {
             let mut fns: Vec<&String> = script.functions.iter().collect();
             fns.sort();
-            sets.insert(name.clone(), json!(fns));
+            entities.insert(name.clone(), json!(fns));
         }
         json!({
             "dir": self.inner.label,
-            "sets": sets,
+            "entities": entities,
             "errors": *self.inner.errors.read().unwrap(),
             "reloads": self.inner.reloads.load(Ordering::Relaxed),
         })
     }
 
     /// Schreiboperation vor dem Store (`before_<op>`).
-    pub fn before(&self, set: &str, op: &str, payload: &mut Value) -> Result<(), ScriptError> {
+    pub fn before(&self, entity: &str, op: &str, payload: &mut Value) -> Result<(), ScriptError> {
         let current = None;
-        self.before_write(set, op, payload, current)
+        self.before_write(entity, op, payload, current)
     }
 
     /// Wie [`ScriptHooks::before`], zusaetzlich mit Bestand (`ctx.current`) fuer
     /// beide Varianten; dieser Legacy-Aufruf setzt `ctx.key` nicht.
     pub fn before_write(
         &self,
-        set: &str,
+        entity: &str,
         op: &str,
         payload: &mut Value,
         current: Option<&Value>,
     ) -> Result<(), ScriptError> {
-        self.before_operation(set, op, payload, None, current)
+        self.before_operation(entity, op, payload, None, current)
     }
 
     /// Schreiboperation vor dem Store mit Schluessel und aktuellem Bestand.
     pub fn before_operation(
         &self,
-        set: &str,
+        entity: &str,
         op: &str,
         payload: &mut Value,
         key: Option<Value>,
@@ -261,16 +271,16 @@ impl ScriptHooks {
     ) -> Result<(), ScriptError> {
         let fname = format!("before_{op}");
         // Gebundene Komponenten zuerst (Regeln je Verwendung), dann das Entitaetsskript.
-        for (script, config) in self.bound(set) {
-            let ctx = json!({"set": set, "op": op, "kind": "write", "key": key,
+        for (script, config) in self.bound(entity) {
+            let ctx = json!({"entity": entity, "op": op, "kind": "write", "key": key,
                              "payload": payload, "current": current.cloned().unwrap_or(Value::Null)});
             if let Some(res) = self.call_component(&script, &fname, ctx, &config)? {
                 take(&res, "payload", payload);
             }
         }
-        let ctx = json!({"set": set, "op": op, "kind": "write", "key": key,
+        let ctx = json!({"entity": entity, "op": op, "kind": "write", "key": key,
                          "payload": payload, "current": current.cloned().unwrap_or(Value::Null)});
-        if let Some(res) = self.call(set, &fname, ctx)? {
+        if let Some(res) = self.call(entity, &fname, ctx)? {
             take(&res, "payload", payload);
             trace!("-> result payload: {:?}", payload)
         }
@@ -278,9 +288,9 @@ impl ScriptHooks {
     }
 
     /// Schreiboperation nach dem Store (`after_<op>`).
-    pub fn after(&self, set: &str, op: &str, payload: &mut Value) -> Result<(), ScriptError> {
-        let ctx = json!({"set": set, "op": op, "kind": "write", "key": null, "payload": payload});
-        if let Some(res) = self.call(set, &format!("after_{op}"), ctx)? {
+    pub fn after(&self, entity: &str, op: &str, payload: &mut Value) -> Result<(), ScriptError> {
+        let ctx = json!({"entity": entity, "op": op, "kind": "write", "key": null, "payload": payload});
+        if let Some(res) = self.call(entity, &format!("after_{op}"), ctx)? {
             take(&res, "payload", payload);
         }
         Ok(())
@@ -289,23 +299,23 @@ impl ScriptHooks {
     /// Lesezugriff vor dem Store, einmal pro Request (`before_read`).
     pub fn before_read(
         &self,
-        set: &str,
+        entity: &str,
         key: Option<Value>,
         query: &mut ODataQuery,
     ) -> Result<(), ScriptError> {
         let kind = if key.is_some() { "entity" } else { "list" };
         let ctx = json!({
-            "set": set,
+            "entity": entity,
             "op": "read",
             "kind": kind,
             "key": key.unwrap_or(Value::Null),
             "payload": null,
             "query": query_to_script(query)?,
         });
-        if let Some(res) = self.call(set, "before_read", ctx)? {
+        if let Some(res) = self.call(entity, "before_read", ctx)? {
             if let Some(q) = res.get("query") {
                 *query = query_from_script(q)
-                    .map_err(|e| ScriptError::Script(format!("{set}.before_read: query: {e}")))?;
+                    .map_err(|e| ScriptError::Script(format!("{entity}.before_read: query: {e}")))?;
             }
         }
         Ok(())
@@ -315,33 +325,33 @@ impl ScriptHooks {
     /// `kind` ist `"entity"`, `"list"` oder `"property"` (dann mit `property`).
     pub fn after_read(
         &self,
-        set: &str,
+        entity: &str,
         kind: &str,
         key: Option<Value>,
         property: Option<&str>,
         payload: &mut Value,
     ) -> Result<(), ScriptError> {
         let ctx = json!({
-            "set": set,
+            "entity": entity,
             "op": "read",
             "kind": kind,
             "key": key.unwrap_or(Value::Null),
             "property": property,
             "payload": payload,
         });
-        if let Some(res) = self.call(set, "after_read", ctx)? {
+        if let Some(res) = self.call(entity, "after_read", ctx)? {
             take(&res, "payload", payload);
         }
         Ok(())
     }
 
-    /// Gebundene Komponenten eines Sets als (Skriptschluessel, Konfiguration).
-    fn bound(&self, set: &str) -> Vec<(String, Value)> {
+    /// Gebundene Komponenten einer Entitaet als (Skriptschluessel, Konfiguration).
+    fn bound(&self, entity: &str) -> Vec<(String, Value)> {
         self.inner
             .bindings
             .read()
             .unwrap()
-            .get(set)
+            .get(entity)
             .map(|v| {
                 v.iter()
                     .map(|b| (b.script.clone(), b.config.clone()))
@@ -388,9 +398,9 @@ impl ScriptHooks {
         Ok(Some(value))
     }
 
-    /// Ruft `fname` im Skript von `set` auf. `None`, wenn es die Funktion nicht gibt.
-    fn call(&self, set: &str, fname: &str, ctx: Value) -> Result<Option<Value>, ScriptError> {
-        let script = match self.inner.scripts.read().unwrap().get(set) {
+    /// Ruft `fname` im Skript von `entity` auf. `None`, wenn es die Funktion nicht gibt.
+    fn call(&self, entity: &str, fname: &str, ctx: Value) -> Result<Option<Value>, ScriptError> {
+        let script = match self.inner.scripts.read().unwrap().get(entity) {
             Some(s) => s.clone(),
             None => return Ok(None),
         };
@@ -398,7 +408,7 @@ impl ScriptHooks {
             return Ok(None);
         }
         let arg = rhai::serde::to_dynamic(&ctx)
-            .map_err(|e| ScriptError::Script(format!("{set}.{fname}: {e}")))?;
+            .map_err(|e| ScriptError::Script(format!("{entity}.{fname}: {e}")))?;
         DEADLINE.with(|d| d.set(Some(Instant::now() + CALL_TIMEOUT)));
         let result =
             self.inner
@@ -406,12 +416,12 @@ impl ScriptHooks {
                 .call_fn::<Dynamic>(&mut Scope::new(), &script.ast, fname, (arg,));
         DEADLINE.with(|d| d.set(None));
         let dynamic =
-            result.map_err(|e| ScriptError::Script(format!("{set}.{fname}: {}", describe(&e))))?;
+            result.map_err(|e| ScriptError::Script(format!("{entity}.{fname}: {}", describe(&e))))?;
         let value: Value = rhai::serde::from_dynamic(&dynamic)
-            .map_err(|e| ScriptError::Script(format!("{set}.{fname}: {e}")))?;
+            .map_err(|e| ScriptError::Script(format!("{entity}.{fname}: {e}")))?;
         if !value.is_object() {
             return Err(ScriptError::Script(format!(
-                "{set}.{fname}: die Funktion muss das ctx-Objekt zurueckgeben"
+                "{entity}.{fname}: die Funktion muss das ctx-Objekt zurueckgeben"
             )));
         }
         Ok(Some(value))
@@ -436,6 +446,7 @@ impl Inner {
             scripts: RwLock::new(HashMap::new()),
             components: RwLock::new(HashMap::new()),
             bindings: RwLock::new(HashMap::new()),
+            entities: RwLock::new(HashSet::new()),
             errors: RwLock::new(BTreeMap::new()),
             reloads: AtomicU64::new(0),
         }
@@ -450,18 +461,23 @@ impl Inner {
         match self.repo.list("") {
             Ok(names) => {
                 for name in names {
-                    let Some(set) = rhai_stem(&name) else {
+                    let Some(entity) = rhai_stem(&name) else {
                         continue;
                     };
+                    if let Some(message) = self.outdated_name(entity) {
+                        tracing::error!(file = %name, "{message}");
+                        errors.insert(name.clone(), message);
+                        continue;
+                    }
                     match self.compile(&name) {
                         Ok(script) => {
-                            next.insert(set.to_string(), Arc::new(script));
+                            next.insert(entity.to_string(), Arc::new(script));
                         }
                         Err(msg) => {
                             errors.insert(name.clone(), msg.clone());
                             tracing::error!(file = %name, "script not reloaded: {msg}");
-                            if let Some(prev) = old.get(set) {
-                                next.insert(set.to_string(), prev.clone());
+                            if let Some(prev) = old.get(entity) {
+                                next.insert(entity.to_string(), prev.clone());
                             }
                         }
                     }
@@ -500,6 +516,15 @@ impl Inner {
         *self.components.write().unwrap() = next_components;
         *self.errors.write().unwrap() = errors;
         self.reloads.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Ein Skript heisst wie seine Entitaet. Meldet Namen mit dem frueheren Zusatz `Set`.
+    fn outdated_name(&self, name: &str) -> Option<String> {
+        let entity = name.strip_suffix("Set")?;
+        let entities = self.entities.read().unwrap();
+        (!entities.contains(name) && entities.contains(entity)).then(|| {
+            format!("Skripte heissen wie die Entitaet, bitte in {entity}.rhai umbenennen")
+        })
     }
 
     /// Kompiliert die Datei `rel` aus der Quelle.

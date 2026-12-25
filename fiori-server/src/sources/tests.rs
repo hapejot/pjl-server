@@ -12,7 +12,7 @@ fn model_zip() -> Vec<u8> {
             .compression_method(zip::CompressionMethod::Deflated);
         w.start_file("ddic.json", opts).unwrap();
         w.write_all(br#"{"entities":[],"apps":[]}"#).unwrap();
-        w.start_file("scripts/CustomerSet.rhai", opts).unwrap();
+        w.start_file("scripts/Customer.rhai", opts).unwrap();
         w.write_all(b"fn before_patch(ctx) { ctx }").unwrap();
         w.start_file("ext/videos/Player.js", opts).unwrap();
         w.write_all(b"var a;").unwrap();
@@ -36,7 +36,7 @@ fn model_root_zip_provides_ddic_scripts_and_ext() {
     let scripts = sources.scripts.expect("scripts");
     assert!(scripts.fs_dir.is_none(), "zip hat keinen Dateisystempfad");
     let hooks = script_hooks::ScriptHooks::load_from(scripts.repo, scripts.label).unwrap();
-    assert!(hooks.status()["sets"].get("CustomerSet").is_some());
+    assert!(hooks.status()["entities"].get("Customer").is_some());
     assert!(sources.ext.expect("ext").repo.exists("videos/Player.js"));
 }
 
@@ -66,7 +66,7 @@ fn directory_model_supplies_runtime_sources_but_designer_skips_them() {
     std::fs::create_dir(dir.path().join("scripts")).unwrap();
     std::fs::create_dir(dir.path().join("ext")).unwrap();
     std::fs::write(
-        dir.path().join("scripts/OrderSet.rhai"),
+        dir.path().join("scripts/Order.rhai"),
         "fn before_read(ctx) { ctx }",
     )
     .unwrap();

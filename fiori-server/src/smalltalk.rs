@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use smalltalk_hooks::{SmalltalkError, SmalltalkHooks};
 use tracing::trace;
 
-use crate::extension::{ActionError, ActionHandler, BoundAction, Extension, HeaderButton};
+use crate::extension::{
+    ActionError, ActionHandler, BoundAction, Extension, HeaderButton, script_entity,
+};
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
 
 fn op_name(op: Operation) -> &'static str {
@@ -76,7 +78,7 @@ impl Hook for SmalltalkHook {
         value: &mut Value,
     ) -> Result<(), HookError> {
         self.0
-            .before(set_name, op_name(op), value)
+            .before(script_entity(set_name), op_name(op), value)
             .map_err(script_err)
     }
 
@@ -96,7 +98,7 @@ impl Hook for SmalltalkHook {
         let patch = self
             .0
             .before_operation(
-                set_name,
+                script_entity(set_name),
                 op_name(op),
                 value,
                 key.map(key_value),
@@ -122,11 +124,11 @@ impl Hook for SmalltalkHook {
         let mut payload = record_to_value(value)?;
         if op == Operation::Read {
             self.0
-                .after_read(set_name, "entity", None, None, &mut payload)
+                .after_read(script_entity(set_name), "entity", None, None, &mut payload)
                 .map_err(script_err)?;
         } else {
             self.0
-                .after(set_name, op_name(op), &mut payload)
+                .after(script_entity(set_name), op_name(op), &mut payload)
                 .map_err(script_err)?;
         }
         *value = record_from_value(&payload)?;
@@ -143,7 +145,7 @@ impl Hook for SmalltalkHook {
         let mut value = serde_json::to_value(&*query)
             .map_err(|error| HookError::Store(StoreError::Serialize(error.to_string())))?;
         self.0
-            .before_read(set_name, key.map(key_value), &mut value)
+            .before_read(script_entity(set_name), key.map(key_value), &mut value)
             .map_err(script_err)?;
         *query = serde_json::from_value(value)
             .map_err(|error| HookError::Hook(format!("{set_name}.before_read: query: {error}")))?;
@@ -163,7 +165,7 @@ impl Hook for SmalltalkHook {
                 .collect::<Result<Vec<_>, _>>()?,
         );
         self.0
-            .after_read(set_name, "list", None, None, &mut payload)
+            .after_read(script_entity(set_name), "list", None, None, &mut payload)
             .map_err(script_err)?;
         let Value::Array(items) = payload else {
             return Err(HookError::Hook("after_read: Liste erwartet".into()));
@@ -185,7 +187,7 @@ impl Hook for SmalltalkHook {
     ) -> Result<(), HookError> {
         self.0
             .after_read(
-                set_name,
+                script_entity(set_name),
                 "property",
                 Some(key_value(key)),
                 Some(property),
@@ -195,7 +197,7 @@ impl Hook for SmalltalkHook {
     }
 }
 
-/// Spaltennamen je Set; Beziehungen erscheinen im Datensatz als `<name>_ID`.
+/// Spaltennamen je Entitaet; Beziehungen erscheinen im Datensatz als `<name>_ID`.
 fn field_names(ddic: &spec::data_dictionary::DataDictionary) -> BTreeMap<String, Vec<String>> {
     ddic.entities()
         .iter()
@@ -208,7 +210,7 @@ fn field_names(ddic: &spec::data_dictionary::DataDictionary) -> BTreeMap<String,
                 spec::FieldSpec::Lookup { .. } => Some(field.with_id_suffix()),
                 _ => Some(field.name().to_string()),
             }));
-            (entity.setname(), names.into_iter().collect())
+            (entity.name().to_string(), names.into_iter().collect())
         })
         .collect()
 }
@@ -257,13 +259,14 @@ impl SmalltalkExtension {
                     action.name
                 );
                 let set = entity.setname();
-                // Sets ohne Smalltalk-Skript bedient ggf. eine andere Skriptsprache.
-                if !self.hooks.has_script(&set) {
+                // Entitaeten ohne Smalltalk-Skript bedient ggf. eine andere Skriptsprache.
+                if !self.hooks.has_script(entity.name()) {
                     continue;
                 }
                 anyhow::ensure!(
-                    self.hooks.has_action(&set, &action.name),
-                    "{set}: Methode action_{} fehlt",
+                    self.hooks.has_action(entity.name(), &action.name),
+                    "{}: Methode action_{} fehlt",
+                    entity.name(),
                     action.name
                 );
                 self.actions.push(BoundAction {
@@ -324,7 +327,7 @@ impl ActionHandler for SmalltalkAction {
             serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
         let patch = self
             .hooks
-            .action(&self.set, &self.name, record)
+            .action(script_entity(&self.set), &self.name, record)
             .map_err(|error| ActionError::Failed(error.to_string()))?;
         let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
         state.store.patch_entity(&self.set, key, &patch).await?;
@@ -356,7 +359,7 @@ mod tests {
 
     #[test]
     fn smalltalk_error_text_is_user_friendly() {
-        let raw = "AccountSet.beforeDraftPrepare:: Runtime: Smalltalk error: Stadt ist nicht Hannover\nSmalltalk stack (innermost first):\n  at False>>ifFalse:";
+        let raw = "Account.beforeDraftPrepare:: Runtime: Smalltalk error: Stadt ist nicht Hannover\nSmalltalk stack (innermost first):\n  at False>>ifFalse:";
         assert_eq!(smalltalk_user_message(raw), "Stadt ist nicht Hannover");
     }
 

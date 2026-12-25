@@ -229,6 +229,12 @@ pub fn find_action(
         .find(|a| a.set == set && a.name == name)
 }
 
+/// Name der Entitaet zu einem Entity Set. Skripte kennen nur Entitaeten; der Zusatz `Set`
+/// gehoert zu OData und zu den Tabellen.
+pub(crate) fn script_entity(set_name: &str) -> &str {
+    set_name.strip_suffix("Set").unwrap_or(set_name)
+}
+
 /// Prueft, dass jede im DDIC deklarierte Aktion von einer Erweiterung bedient wird.
 pub fn ensure_actions_bound(
     ddic: &spec::data_dictionary::DataDictionary,
@@ -236,11 +242,11 @@ pub fn ensure_actions_bound(
 ) -> anyhow::Result<()> {
     let bound = bound_actions(extensions);
     for entity in ddic.entities() {
-        let set = entity.setname();
+        let (name, set) = (entity.name(), entity.setname());
         for action in entity.actions() {
             anyhow::ensure!(
                 bound.iter().any(|a| a.set == set && a.name == action.name),
-                "{set}: Aktion '{}' ohne Implementierung (action_{} in {set}.st oder {set}.rhai)",
+                "{name}: Aktion '{}' ohne Implementierung (action_{} in {name}.st oder {name}.rhai)",
                 action.name,
                 action.name
             );

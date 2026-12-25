@@ -191,7 +191,7 @@ Feldnamen, nur die Rollen.
    idempotent, eine erneut gespeicherte `ddic.json` bleibt stabil.
 2. **Bindung** (`fiori-server/src/script.rs`, `bind_components`): jede Verwendung wird an das
    Entitäts-Set gebunden, mit Skript und Konfiguration. Vor jedem Schreibvorgang laufen die
-   gebundenen Regeln vor dem Entitätsskript (`<Entität>Set.rhai`).
+   gebundenen Regeln vor dem Entitätsskript (`<Entität>.rhai`).
 3. **UI**: siehe Abschnitt 8.
 
 Fehler (unbekannte Rolle, Feld mit falschem Typ, Raster ohne Teiler von 60, fehlendes Skript)
@@ -325,7 +325,9 @@ Nach dem Anlegen den Container neu starten und `GET /apps/<Entität>/manifest.js
 
 ## 11. Rhai-Skripte (Hooks)
 
-Skripte liegen in `<MODEL_ROOT>/scripts/` als `<Entitaet>.rhai`. Sie werden beim Start geladen
+Skripte liegen in `<MODEL_ROOT>/scripts/` und heißen wie die Entität: `<Entitaet>.rhai`, ohne den
+Zusatz `Set` aus OData. Ein Skript mit dem früheren Namen `<Entitaet>Set.rhai` verhindert den Start
+mit einem Hinweis zum Umbenennen. Skripte werden beim Start geladen
 und bei Dateisystemquellen nach Dateiänderung neu eingelesen (kein Neustart nötig).
 
 ```rhai
@@ -359,7 +361,7 @@ Eine Entität kann parameterlose Aktionen auf einzelnen aktiven Datensätzen def
 ]
 ```
 
-In `<MODEL_ROOT>/scripts/<Entity>Set.rhai` implementiert `action_starten(ctx)` die Aktion:
+In `<MODEL_ROOT>/scripts/<Entity>.rhai` implementiert `action_starten(ctx)` die Aktion:
 
 ```rhai
 fn action_starten(ctx) {
@@ -382,10 +384,10 @@ Codes abgelehnt. Der normale Patch einschließlich der Store-Hooks wird verwende
 Ein vorhandener Entwurf verhindert die Aktion, damit er die Änderung nicht
 bei seiner Aktivierung überschreibt.
 
-In Smalltalk (`<Entity>Set.st`) heißt die Methode entsprechend `action_starten:`
+In Smalltalk (`<Entity>.st`) heißt die Methode entsprechend `action_starten:`
 und ändert den Datensatz über `self`, z. B. `self at: 'status' put: 'in_progress'`. Rhai- und Smalltalk-Skripte können in
-einem Projekt gemischt werden: Die Aktionen eines Sets implementiert das Skript
-dieses Sets, egal in welcher Sprache.
+einem Projekt gemischt werden: Die Aktionen einer Entität implementiert das Skript
+dieser Entität, egal in welcher Sprache.
 
 In das Server-Log schreiben Smalltalk-Skripte mit `ApplicationLog info: 'Text'`, `warning:` und
 `error:`. Ausführliche Beispiele enthält `scripting-smalltalk-de.md`.

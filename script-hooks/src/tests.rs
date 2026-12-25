@@ -295,7 +295,7 @@ fn script_log_writes_context_and_arrays_as_json_without_changing_payload() {
         assert_eq!(*level, tracing::Level::INFO);
     }
     let ctx: Value = serde_json::from_str(&logs[0].1).unwrap();
-    assert_eq!(ctx["set"], "Order");
+    assert_eq!(ctx["entity"], "Order");
     assert_eq!(ctx["op"], "create");
     assert_eq!(ctx["kind"], "write");
     assert_eq!(ctx["payload"], original);
@@ -310,4 +310,20 @@ fn endless_loop_is_stopped() {
     let mut p = json!({});
     let err = hooks.before("Item", "create", &mut p).unwrap_err();
     assert!(err.to_string().contains("Zeitlimit") || err.to_string().contains("operations"));
+}
+
+#[test]
+fn script_with_former_set_suffix_is_reported() {
+    let d = dir_with(&[
+        ("OrderSet.rhai", "fn before_create(ctx) { ctx }"),
+        ("DataSet.rhai", "fn before_create(ctx) { ctx }"),
+    ]);
+    let hooks = ScriptHooks::load(d.path()).unwrap();
+    let error = hooks
+        .set_entities(["Order", "DataSet"].map(String::from).into())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("bitte in Order.rhai umbenennen"), "{error}");
+    assert!(!hooks.has_script("OrderSet"));
+    assert!(hooks.has_script("DataSet"));
 }

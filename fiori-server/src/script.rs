@@ -9,7 +9,9 @@ use odata::query::ODataQuery;
 use script_hooks::ScriptHooks;
 use serde_json::{Value, json};
 
-use crate::extension::{ActionError, ActionHandler, BoundAction, Extension, HeaderButton};
+use crate::extension::{
+    ActionError, ActionHandler, BoundAction, Extension, HeaderButton, script_entity,
+};
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
 use crate::term3270::section_view;
 
@@ -44,7 +46,7 @@ pub fn bind_components(
             "step_minutes": spec::component::effective_step(component, usage),
         });
         hooks
-            .bind_component(&entity.setname(), script, config)
+            .bind_component(entity.name(), script, config)
             .map_err(|e| {
                 anyhow::anyhow!("verwendung {}.{}: {e}", usage.entity(), usage.instance())
             })?;
@@ -93,7 +95,7 @@ impl Hook for ScriptHook {
         value: &mut Value,
     ) -> Result<(), HookError> {
         self.0
-            .before(set_name, op_name(op), value)
+            .before(script_entity(set_name), op_name(op), value)
             .map_err(script_err)
     }
 
@@ -112,7 +114,7 @@ impl Hook for ScriptHook {
         });
         self.0
             .before_operation(
-                set_name,
+                script_entity(set_name),
                 op_name(op),
                 value,
                 key.map(key_value),
@@ -135,7 +137,7 @@ impl Hook for ScriptHook {
         });
         self.0
             .before_operation(
-                set_name,
+                script_entity(set_name),
                 op_name(Operation::Patch),
                 patch,
                 Some(key_value(key)),
@@ -154,11 +156,11 @@ impl Hook for ScriptHook {
         let mut v = record_to_value(value)?;
         if op == Operation::Read {
             self.0
-                .after_read(set_name, "entity", None, None, &mut v)
+                .after_read(script_entity(set_name), "entity", None, None, &mut v)
                 .map_err(script_err)?;
         } else {
             self.0
-                .after(set_name, op_name(op), &mut v)
+                .after(script_entity(set_name), op_name(op), &mut v)
                 .map_err(script_err)?;
         }
         *value = record_from_value(&v)?;
@@ -173,7 +175,7 @@ impl Hook for ScriptHook {
         query: &mut ODataQuery,
     ) -> Result<(), HookError> {
         self.0
-            .before_read(set_name, key.map(key_value), query)
+            .before_read(script_entity(set_name), key.map(key_value), query)
             .map_err(script_err)
     }
 
@@ -190,7 +192,7 @@ impl Hook for ScriptHook {
                 .collect::<Result<Vec<_>, _>>()?,
         );
         self.0
-            .after_read(set_name, "list", None, None, &mut v)
+            .after_read(script_entity(set_name), "list", None, None, &mut v)
             .map_err(script_err)?;
         let Value::Array(items) = v else {
             return Err(HookError::Hook("after_read: Liste erwartet".into()));
@@ -212,7 +214,7 @@ impl Hook for ScriptHook {
     ) -> Result<(), HookError> {
         self.0
             .after_read(
-                set_name,
+                script_entity(set_name),
                 "property",
                 Some(key_value(key)),
                 Some(property),
@@ -241,6 +243,12 @@ impl ScriptExtension {
         mut self,
         ddic: &spec::data_dictionary::DataDictionary,
     ) -> anyhow::Result<Self> {
+        self.hooks.set_entities(
+            ddic.entities()
+                .iter()
+                .map(|entity| entity.name().to_string())
+                .collect(),
+        )?;
         for entity in ddic.entities() {
             let mut names = std::collections::HashSet::new();
             for action in entity.actions() {
@@ -278,13 +286,14 @@ impl ScriptExtension {
                     action.name
                 );
                 let set = entity.setname();
-                // Sets ohne Rhai-Skript bedient ggf. eine andere Skriptsprache.
-                if !self.hooks.has_script(&set) {
+                // Entitaeten ohne Rhai-Skript bedient ggf. eine andere Skriptsprache.
+                if !self.hooks.has_script(entity.name()) {
                     continue;
                 }
                 anyhow::ensure!(
-                    self.hooks.has_action(&set, &action.name),
-                    "{set}: Funktion action_{} fehlt",
+                    self.hooks.has_action(entity.name(), &action.name),
+                    "{}: Funktion action_{} fehlt",
+                    entity.name(),
                     action.name
                 );
                 self.actions.push(BoundAction {
@@ -344,7 +353,7 @@ impl ActionHandler for ScriptAction {
             serde_json::to_value(record).map_err(|e| ActionError::Failed(e.to_string()))?;
         let patch = self
             .hooks
-            .action(&self.set, &self.name, record)
+            .action(script_entity(&self.set), &self.name, record)
             .map_err(|e| ActionError::Failed(e.to_string()))?;
         let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
         state.store.patch_entity(&self.set, key, &patch).await?;

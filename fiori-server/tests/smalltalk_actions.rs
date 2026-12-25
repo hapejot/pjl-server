@@ -22,7 +22,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 const ORDER_SCRIPT: &str = r#"
-PjlEntity subclass: OrderSet [
+PjlEntity subclass: Order [
     action_start: ctx [
         (ctx record at: 'status') = 'planned'
             ifFalse: [self error: 'already started'].
@@ -82,7 +82,7 @@ async fn request(state: &AppState, method: Method, path: &str) -> (StatusCode, S
 #[tokio::test]
 async fn smalltalk_action_patches_status_in_store() {
     let dir = TempDir::new().unwrap();
-    std::fs::write(dir.path().join("OrderSet.st"), ORDER_SCRIPT).unwrap();
+    std::fs::write(dir.path().join("Order.st"), ORDER_SCRIPT).unwrap();
     let ddic = dictionary();
     let extension = SmalltalkExtension::new(SmalltalkHooks::load(dir.path()).unwrap())
         .with_actions(&ddic)
@@ -144,8 +144,8 @@ async fn smalltalk_action_patches_status_in_store() {
 fn missing_smalltalk_action_method_is_rejected() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
-        dir.path().join("OrderSet.st"),
-        "PjlEntity subclass: OrderSet [\n    action_start: ctx [ ^ctx ]\n]\n",
+        dir.path().join("Order.st"),
+        "PjlEntity subclass: Order [\n    action_start: ctx [ ^ctx ]\n]\n",
     )
     .unwrap();
     let result = SmalltalkExtension::new(SmalltalkHooks::load(dir.path()).unwrap())
@@ -190,9 +190,9 @@ fn value_list_dictionary() -> DataDictionary {
 async fn smalltalk_action_sets_value_list_field_by_code() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
-        dir.path().join("TaskSet.st"),
+        dir.path().join("Task.st"),
         r#"
-PjlEntity subclass: TaskSet [
+PjlEntity subclass: Task [
     action_start: ctx [
         ctx patch: (PjlJsonObject basicNew).
         ctx patch initialize.
@@ -261,14 +261,14 @@ PjlEntity subclass: TaskSet [
 #[test]
 fn rhai_and_smalltalk_actions_coexist() {
     let dir = TempDir::new().unwrap();
-    let smalltalk = dir.path().join("TaskSet.st");
+    let smalltalk = dir.path().join("Task.st");
     std::fs::write(
         &smalltalk,
-        "PjlEntity subclass: TaskSet [\n    action_start: ctx [ ^ctx ]\n    action_unknown: ctx [ ^ctx ]\n    action_customer: ctx [ ^ctx ]\n]\n",
+        "PjlEntity subclass: Task [\n    action_start: ctx [ ^ctx ]\n    action_unknown: ctx [ ^ctx ]\n    action_customer: ctx [ ^ctx ]\n]\n",
     )
     .unwrap();
     std::fs::write(
-        dir.path().join("CustomerSet.rhai"),
+        dir.path().join("Customer.rhai"),
         "fn beforeCreate(ctx) { ctx }",
     )
     .unwrap();
@@ -288,5 +288,69 @@ fn rhai_and_smalltalk_actions_coexist() {
     let error = ensure_actions_bound(&ddic, &extensions())
         .unwrap_err()
         .to_string();
-    assert!(error.contains("TaskSet: Aktion 'start'"), "{error}");
+    assert!(error.contains("Task: Aktion 'start'"), "{error}");
+}
+
+#[tokio::test]
+async fn smalltalk_self_changes_reach_the_store() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Order.st"),
+        r#"
+PjlEntity subclass: Order [
+    beforeCreate: ctx [ self status = nil ifTrue: [self status: 'planned'] ]
+    beforeDraftActivate: ctx [
+        self name = nil ifTrue: [self error: 'Name fehlt'].
+        self name: self name, ' (', self status, ')'
+    ]
+    action_start: ctx [ self status: 'started' ]
+    action_bad: ctx [ self at: 'ID' put: 'other' ]
+]
+"#,
+    )
+    .unwrap();
+    let ddic = dictionary();
+    let extension = SmalltalkExtension::new(SmalltalkHooks::load(dir.path()).unwrap())
+        .with_actions(&ddic)
+        .unwrap();
+    let mut active = ddic.clone();
+    active.activate();
+    let schema = spec_schema::schema_from_ddic(&active).unwrap();
+    let mut store: Arc<dyn DraftDataStore> = Arc::new(
+        RelationalStore::open_in_memory(Arc::new(StaticSchema::new(schema)))
+            .await
+            .unwrap(),
+    );
+    for hook in extension.hooks() {
+        store = fiori_server::hook::Extender::new(store, hook).unwrap();
+    }
+
+    let unnamed = store.create_entity("OrderSet", &json!({})).await.unwrap();
+    let error = store
+        .draft_activate("OrderSet", &unnamed.key())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Name fehlt"), "{error}");
+
+    let key = store
+        .create_entity("OrderSet", &json!({"name": "A"}))
+        .await
+        .unwrap()
+        .key();
+    let result = store.draft_activate("OrderSet", &key).await.unwrap();
+    assert_eq!(result["name"], "A (planned)");
+    let state = AppState::new(
+        store.clone(),
+        Arc::new(ServerConfig::defaults(ServerMode::Runtime)),
+        ddic,
+    )
+    .with_extensions(vec![Arc::new(extension)]);
+    let uri = format!("/OrderSet(ID={},IsActiveEntity=true)", key.id);
+    let (status, body) = request(&state, Method::POST, &format!("{uri}/Service.start")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = request(&state, Method::GET, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stored["name"], "A (planned)");
+    assert_eq!(stored["status"], "started");
 }

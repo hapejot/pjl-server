@@ -173,7 +173,7 @@ Festwertliste anlegen (`ValueListSet`), Werte anlegen (`ValueSet` mit `list_ID`)
 
 ## 2c. Skripte (Hooks)
 
-Aus `scripts/` innerhalb von `MODEL_ROOT` lädt die Runtime Rhai-Skripte, eine Datei `<set>.rhai` pro Entity Set. Sie können Lese- und Schreibzugriffe prüfen oder verändern:
+Aus `scripts/` innerhalb von `MODEL_ROOT` lädt die Runtime Rhai-Skripte, eine Datei `<Entität>.rhai` pro Entität. Sie können Lese- und Schreibzugriffe prüfen oder verändern:
 
 - `before_<op>` / `after_<op>` für `create`, `patch`, `delete`, `draft_edit`, `draft_activate`, `draft_prepare`
 - `before_read` (Query, z. B. `$filter` ergänzen oder reduzieren) und `after_read` (einmal pro Request; Listen dürfen Sätze ändern oder entfernen)

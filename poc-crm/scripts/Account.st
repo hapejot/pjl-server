@@ -1,4 +1,4 @@
-PjlEntity subclass: AccountSet [
+PjlEntity subclass: Account [
     beforeCreateDisabled: ctx [
         ctx payload at: 'name' put: 'Firmenname'.
         ^ctx

@@ -15,6 +15,7 @@ kernel:
 - Array.st
 local:
 - Execution.st
+- Nil.st
 - ArrayedCollection.st
 - Character.st
 - String.st

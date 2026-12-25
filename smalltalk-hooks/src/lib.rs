@@ -310,7 +310,30 @@ struct Inner {
     dir: RwLock<PathBuf>,
     /// Feldnamen je Entitaet, aus denen die Zugriffsmethoden entstehen.
     fields: RwLock<BTreeMap<String, Vec<String>>>,
+    /// Ereignismethoden, die ein Skript selbst definiert oder von einer eigenen Oberklasse
+    /// erbt. Fuer alle anderen muss kein Aufruf vorbereitet werden.
+    handlers: RwLock<BTreeMap<String, BTreeSet<String>>>,
 }
+
+/// Praefix fuer Methoden der Klassenseite in `Inner::handlers`.
+const CLASS_SIDE: &str = "class ";
+const CLASS_EVENTS: [&str; 2] = ["beforeRead:", "afterReadList:"];
+const EVENTS: [&str; 14] = [
+    "beforeCreate:",
+    "beforePatch:",
+    "beforeDelete:",
+    "beforeDraftEdit:",
+    "beforeDraftActivate:",
+    "beforeDraftPrepare:",
+    "afterCreate:",
+    "afterPatch:",
+    "afterDelete:",
+    "afterDraftEdit:",
+    "afterDraftActivate:",
+    "afterDraftPrepare:",
+    "beforeRead:",
+    "afterRead:",
+];
 
 /// Empfaenger eines Hook-Aufrufs.
 enum Receiver {
@@ -359,6 +382,7 @@ impl SmalltalkHooks {
             errors: RwLock::new(BTreeMap::new()),
             dir: RwLock::new(dir.clone()),
             fields: RwLock::new(BTreeMap::new()),
+            handlers: RwLock::new(BTreeMap::new()),
         });
         inner.reload()?;
         let watcher_inner = inner.clone();
@@ -457,7 +481,8 @@ impl SmalltalkHooks {
         key: Option<serde_json::Value>,
         current: Option<&serde_json::Value>,
     ) -> Result<Option<serde_json::Value>, SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(entity) {
+        let method = format!("before{}:", pascal(op));
+        if !self.handles(entity, &[&method]) {
             return Ok(None);
         }
         let mut context = ContextBuilder::new(entity, op, "write");
@@ -465,7 +490,6 @@ impl SmalltalkHooks {
         context.key(key.as_ref());
         context.current(current);
         let receiver = before_receiver(op, key.as_ref());
-        let method = format!("before{}:", pascal(op));
         let result = self.call(entity, &method, &context, &receiver)?;
         let patch = match receiver {
             Receiver::Record { mode: "patch", .. } => {
@@ -491,7 +515,8 @@ impl SmalltalkHooks {
         op: &str,
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(entity) {
+        let method = format!("after{}:", pascal(op));
+        if !self.handles(entity, &[&method]) {
             return Ok(());
         }
         let mut context = ContextBuilder::new(entity, op, "write");
@@ -500,12 +525,7 @@ impl SmalltalkHooks {
             base: "nil",
             mode: "payload",
         };
-        let result = self.call(
-            entity,
-            &format!("after{}:", pascal(op)),
-            &context,
-            &receiver,
-        )?;
+        let result = self.call(entity, &method, &context, &receiver)?;
         take_payload(result, payload)
     }
 
@@ -515,7 +535,7 @@ impl SmalltalkHooks {
         key: Option<serde_json::Value>,
         query: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(entity) {
+        if !self.handles(entity, &["class beforeRead:", "beforeRead:"]) {
             return Ok(());
         }
         let mut context = ContextBuilder::new(
@@ -537,7 +557,11 @@ impl SmalltalkHooks {
         property: Option<&str>,
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.inner.scripts.read().unwrap().contains_key(entity) {
+        let methods: &[&str] = match kind {
+            "list" => &["afterRead:", "class afterReadList:"],
+            _ => &["afterRead:"],
+        };
+        if !self.handles(entity, methods) {
             return Ok(());
         }
         let mut context = ContextBuilder::new(entity, "read", kind);
@@ -585,6 +609,18 @@ impl SmalltalkHooks {
                 "{entity}.action_{name}: Die Aktion hat kein Feld geaendert (self oder ctx patch)"
             ))),
         }
+    }
+
+    /// Reagiert das Skript auf mindestens eine der Methoden?
+    fn handles(&self, entity: &str, methods: &[&str]) -> bool {
+        self.inner.scripts.read().unwrap().contains_key(entity)
+            && self
+                .inner
+                .handlers
+                .read()
+                .unwrap()
+                .get(entity)
+                .is_none_or(|own| methods.iter().any(|method| own.contains(*method)))
     }
 
     fn call(
@@ -963,6 +999,42 @@ fn define_accessors(
         .map_err(|e| e.to_string())
 }
 
+/// Ereignismethoden, die nicht die leere Vorgabe aus `PjlEntity` sind. `None`, wenn sich
+/// die Klasse nicht auswerten laesst; dann wird immer aufgerufen und der Fehler sichtbar.
+fn own_handlers(interpreter: &Interpreter, entity: &str) -> Option<BTreeSet<String>> {
+    if !is_identifier(entity) {
+        return None;
+    }
+    let class = |name: &str| match interpreter.eval(&format!("^{name}")) {
+        Ok(value @ Value::Class(_)) => Some(value),
+        _ => None,
+    };
+    let own = |class: &Value, root: &Value, event: &str| {
+        let method = |class: &Value| Execution::lookup_method(class.clone(), event).ok();
+        match (method(class), method(root)) {
+            (Some(Value::Method(own)), Some(Value::Method(default))) => {
+                // Dieselbe Methode teilt sich denselben Code im Speicher.
+                !std::ptr::eq(own.instructions(), default.instructions())
+            }
+            _ => true,
+        }
+    };
+    let (instance, instance_root) = (class(entity)?, class("PjlEntity")?);
+    let (meta, meta_root) = (
+        class(&format!("{entity} class"))?,
+        class("PjlEntity class")?,
+    );
+    let events = EVENTS
+        .iter()
+        .filter(|event| own(&instance, &instance_root, event))
+        .map(|event| event.to_string());
+    let class_events = CLASS_EVENTS
+        .iter()
+        .filter(|event| own(&meta, &meta_root, event))
+        .map(|event| format!("{CLASS_SIDE}{event}"));
+    Some(events.chain(class_events).collect())
+}
+
 fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_alphabetic())
@@ -1042,6 +1114,10 @@ impl Inner {
             }
         }
         if errors.is_empty() {
+            *self.handlers.write().unwrap() = sources
+                .keys()
+                .filter_map(|entity| Some((entity.clone(), own_handlers(&interpreter, entity)?)))
+                .collect();
             *self.scripts.write().unwrap() = sources;
             self.errors.write().unwrap().clear();
             // The interpreter is replaced only after every script loads successfully.
@@ -1474,5 +1550,54 @@ PjlEntity subclass: Offer [
         for name in ["Offer", "DataSet", "HelperSet"] {
             assert_eq!(load(name).0, Ok(()), "{name}");
         }
+    }
+
+    #[test]
+    fn only_defined_events_are_called() {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, source) in [
+            (
+                "00_Base.st",
+                "PjlEntity subclass: Base [ beforePatch: ctx [ self at: 'by' put: 'Base' ] ]",
+            ),
+            ("Child.st", "Base subclass: Child [ afterRead: ctx [ ] ]"),
+            ("Plain.st", "PjlEntity subclass: Plain [ helper [ ^1 ] ]"),
+            (
+                "Lists.st",
+                "PjlEntity subclass: Lists [ Lists class >> afterReadList: ctx [ ctx payload: #() ] ]",
+            ),
+        ] {
+            fs::write(dir.path().join(file), source).unwrap();
+        }
+        let hooks = SmalltalkHooks::load(dir.path()).unwrap();
+        assert_eq!(hooks.status()["errors"], serde_json::json!({}));
+        let handlers = hooks.inner.handlers.read().unwrap().clone();
+        let own = |entity: &str| handlers[entity].iter().cloned().collect::<Vec<_>>();
+        assert_eq!(own("Child"), ["afterRead:", "beforePatch:"]);
+        assert_eq!(own("Plain"), Vec::<String>::new());
+        assert_eq!(own("Lists"), ["class afterReadList:"]);
+
+        // Geerbte Methoden wirken weiter, ebenso die Klassenseite bei Listen.
+        let mut payload = serde_json::json!({});
+        hooks.before("Child", "patch", &mut payload).unwrap();
+        assert_eq!(payload["by"], "Base");
+        let mut list = serde_json::json!([{"ID": "1"}]);
+        hooks
+            .after_read("Lists", "list", None, None, &mut list)
+            .unwrap();
+        assert_eq!(list, serde_json::json!([]));
+    }
+
+    #[test]
+    fn nil_checks_work_in_scripts() {
+        let (_dir, hooks) = self_hooks(
+            "PjlEntity subclass: Offer [ beforeCreate: ctx [
+                self title isNil ifTrue: [self title: 'Neu'].
+                self city ifNotNil: [:city | self at: 'region' put: city] ] ]",
+        );
+        let mut payload = serde_json::json!({"city": "Ulm"});
+        hooks.before("Offer", "create", &mut payload).unwrap();
+        assert_eq!(payload["title"], "Neu");
+        assert_eq!(payload["region"], "Ulm");
     }
 }

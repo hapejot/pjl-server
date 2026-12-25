@@ -115,7 +115,8 @@ Drei Besonderheiten:
 
 **Schreibgeschützte Felder** (`"computed": true` oder `"immutable": true` in der `ddic.json`) kann in
 der Oberfläche niemand überschreiben, ein Skript dagegen schon: in allen Ereignissen und Aktionen, am
-eigenen Satz und an Sätzen anderer Entitäten. Sie eignen sich damit für alles, was ein Skript ermittelt.
+eigenen Satz und an Sätzen anderer Entitäten. Beim Anlegen lehnt der Server `computed`-Werte von außen
+nur für Entwürfe ab; aktive Sätze dürfen sie mitbringen, damit `odata-import` Exporte zurückspielen kann. Sie eignen sich damit für alles, was ein Skript ermittelt.
 
 Felder mit fester Werteliste setzt eine Aktion über den Code:
 `self at: 'status' put: 'in_progress'`.
@@ -623,7 +624,7 @@ Bewährt haben sich dagegen `,` zum Verketten, `size`, `=`, `~=`, `copyFrom:to:`
 
 **Endlosschleifen und endlose Rekursion** bricht der Server ab. Je Aufruf sind etwa 5 Millionen
 Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufrufe. Auch Blöcke wie in
-`ifTrue: [...]` zählen als Aufruf. Die Meldung lautet `Skript abgebrochen, zu viele ...`.
+`ifTrue: [...]` zählen als Aufruf. Die Meldung enthält `Skript abgebrochen, zu viele ...`.
 
 ## 8. Testen und Fehler finden
 
@@ -640,6 +641,7 @@ Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufru
 | Server startet nicht: `... bitte in Offer umbenennen` | Das Skript heißt noch `OfferSet.st`. Datei und Klasse ohne `Set` benennen. |
 | `... ist eine Klasse der Smalltalk-Umgebung` | Die Entität heißt wie eine vorhandene Klasse, z. B. `Point`. Entität umbenennen oder das Skript in Rhai schreiben. |
 | Methode wird nie aufgerufen | Dateiname, Klassenname oder Methodenname weicht ab. Auf den Doppelpunkt achten: `beforePatch:`. |
+| `Skriptfehler in Offer.beforePatch: ...` | Programmierfehler im Skript. Die Aufrufkette steht im Log (`/status/logs`), innerste Methode zuerst. |
 | `... does not understand #...` | Methode gibt es in dieser Umgebung nicht, oder der Empfänger ist `nil`. |
 | `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | Im Payload steht ein nicht speicherbarer Wert, z. B. eine `OrderedCollection`. |
 | `Hier gibt es keinen Datensatz` | `beforeRead:` steht nicht auf der Klassenseite und greift auf `self` zu. |

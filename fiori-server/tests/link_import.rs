@@ -297,6 +297,30 @@ async fn the_draft_shows_the_result_while_typing() {
     assert_eq!(app.parameters(&link).await, ["lang=de (Abfrage)"]);
 }
 
+/// Berechnete Felder: im Entwurf gesperrt, beim Import aktiver Saetze erlaubt.
+#[tokio::test]
+async fn computed_fields_are_rejected_when_creating_a_draft() {
+    let app = app().await;
+    let error = app
+        .send("POST", "LinkSet", json!({"kind": "von Hand"}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Link.kind ist schreibgeschützt"), "{error}");
+
+    let draft = app.send("POST", "LinkSet", json!({})).await.unwrap();
+    let id = draft["ID"].as_str().unwrap();
+    let children = format!("LinkSet(ID={id},IsActiveEntity=false)/_Parameters");
+    let error = app
+        .send("POST", &children, json!({"value": "x"}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("LinkParameter.value"), "{error}");
+
+    let data = json!({"kind": "Ticket", "IsActiveEntity": true});
+    let link = app.send("POST", "LinkSet", data).await.unwrap();
+    assert_eq!(link["kind"], "Ticket");
+}
+
 #[tokio::test]
 async fn an_address_entered_as_title_is_accepted() {
     let app = app().await;

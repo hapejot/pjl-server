@@ -47,11 +47,27 @@ fn key_value(key: &EntityKey) -> Value {
 }
 
 fn script_err(error: SmalltalkError) -> HookError {
-    HookError::Hook(smalltalk_user_message(&error.to_string()))
+    HookError::Hook(report_script_error(&error))
 }
 
+/// Text fuer die Oberflaeche. Programmierfehler stehen zusaetzlich mit der Aufrufkette im Log.
+fn report_script_error(error: &SmalltalkError) -> String {
+    let raw = error.to_string();
+    let message = smalltalk_user_message(&raw);
+    if !raw.contains(USER_ERROR) {
+        tracing::error!("{message}{}", call_chain(&raw));
+    }
+    message
+}
+
+/// Kennzeichnet Meldungen aus `self error:`.
+const USER_ERROR: &str = "Smalltalk error: ";
+const STACK: &str = "\nSmalltalk stack";
+
+/// Meldungen aus `self error:` unveraendert, alle anderen mit der Methode, in der sie auftraten.
+/// Aufbau: `Link.beforePatch:: Runtime: Text\nSmalltalk stack ...`.
 fn smalltalk_user_message(message: &str) -> String {
-    if let Some((_, detail)) = message.split_once("Smalltalk error: ") {
+    if let Some((_, detail)) = message.split_once(USER_ERROR) {
         return detail
             .split('\n')
             .next()
@@ -59,18 +75,26 @@ fn smalltalk_user_message(message: &str) -> String {
             .trim()
             .to_string();
     }
-    if let Some((detail, _)) = message.split_once("\nSmalltalk stack") {
-        return detail
-            .rsplit_once(": ")
-            .map(|(_, detail)| detail.trim())
-            .unwrap_or(detail.trim())
-            .to_string();
+    let message = message.split(STACK).next().unwrap_or(message).trim();
+    match message.split_once(":: ") {
+        Some((method, detail)) => format!(
+            "Skriptfehler in {method}: {}",
+            detail.strip_prefix("Runtime: ").unwrap_or(detail)
+        ),
+        None => message.to_string(),
     }
-    message
-        .rsplit_once(": ")
-        .map(|(_, detail)| detail.trim())
-        .unwrap_or(message.trim())
-        .to_string()
+}
+
+/// Die Aufrufkette ohne Empfaenger und Argumente, denn die koennen Nutzdaten enthalten.
+fn call_chain(message: &str) -> String {
+    let Some((_, stack)) = message.split_once(STACK) else {
+        return String::new();
+    };
+    stack
+        .lines()
+        .filter(|line| line.starts_with("  at "))
+        .map(|line| format!("\n{}", line.split(": send ").next().unwrap_or(line)))
+        .collect()
 }
 
 fn record_to_value(record: &DataRecord) -> Result<Value, HookError> {
@@ -373,7 +397,7 @@ impl ActionHandler for SmalltalkAction {
             self.hooks
                 .action(script_entity(&self.set), &self.name, record)
         })
-        .map_err(|error| ActionError::Failed(error.to_string()))?;
+        .map_err(|error| ActionError::Failed(report_script_error(&error)))?;
         let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
         if patch.as_object().is_some_and(|fields| !fields.is_empty()) {
             state.store.patch_entity(&self.set, key, &patch).await?;
@@ -411,6 +435,19 @@ mod tests {
     fn smalltalk_error_text_is_user_friendly() {
         let raw = "Account.beforeDraftPrepare:: Runtime: Smalltalk error: Stadt ist nicht Hannover\nSmalltalk stack (innermost first):\n  at False>>ifFalse:";
         assert_eq!(smalltalk_user_message(raw), "Stadt ist nicht Hannover");
+    }
+
+    #[test]
+    fn script_bugs_name_method_and_selector() {
+        let raw = "Link.beforePatch:: Runtime: Link does not understand #foo:bar: (not found in its class hierarchy)\nSmalltalk stack (innermost first):\n  at Link>>baz: [ip 3]: send #foo:bar: to 'geheim'\n  at <script> [ip 12]: send #beforePatch: to a Link";
+        assert_eq!(
+            smalltalk_user_message(raw),
+            "Skriptfehler in Link.beforePatch: Link does not understand #foo:bar: (not found in its class hierarchy)"
+        );
+        assert_eq!(
+            call_chain(raw),
+            "\n  at Link>>baz: [ip 3]\n  at <script> [ip 12]"
+        );
     }
 
     #[test]

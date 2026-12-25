@@ -1099,7 +1099,13 @@ fn validate_write(spec: &EntitySpec, body: &Value) -> Result<(), ODataError> {
 
 /// Schreibgeschuetzte Felder lehnt der Server nur bei Eingaben von aussen ab. Hooks und
 /// Skripte laufen danach und duerfen sie setzen.
-fn reject_read_only(spec: &EntitySpec, body: &Value) -> Result<(), ODataError> {
+///
+/// Beim Anlegen gilt das nur fuer Entwuerfe und `computed`: `odata-import` stellt aktive
+/// Saetze samt ihren berechneten Werten wieder her.
+fn reject_read_only(spec: &EntitySpec, body: &Value, creating: bool) -> Result<(), ODataError> {
+    if creating && body.get("IsActiveEntity") == Some(&json!(true)) {
+        return Ok(());
+    }
     for field in spec.fields() {
         if let FieldSpec::Atom {
             name,
@@ -1108,7 +1114,7 @@ fn reject_read_only(spec: &EntitySpec, body: &Value) -> Result<(), ODataError> {
             ..
         } = field
         {
-            if (*computed || *immutable) && body.get(name).is_some() {
+            if (*computed || (*immutable && !creating)) && body.get(name).is_some() {
                 return Err(ODataError::from_store(StoreError::Conflict(format!(
                     "{}.{name} ist schreibgeschützt",
                     spec.name()
@@ -1666,6 +1672,9 @@ async fn post_handler(
             if !spec.draft_enabled() {
                 body["IsActiveEntity"] = json!(true);
             }
+            if let Err(e) = reject_read_only(&spec, &body, true) {
+                return e.into_response();
+            }
             to_store_body(&spec, &mut body);
             match state.store.create_entity(&entity.name, &body).await {
                 Ok(r) => created_response(
@@ -1904,6 +1913,7 @@ async fn create_in_navigation(
     body[foreign_key] = json!(record.id().to_string());
     // Das Kind teilt den Draft-Zustand seines Parents.
     body["IsActiveEntity"] = json!(!target.draft_enabled() || record.is_active_entity());
+    reject_read_only(target, &body, true)?;
     let created = state
         .store
         .create_entity(&target.setname(), &body)
@@ -1967,7 +1977,7 @@ async fn patch_handler(
         Ok(spec) => spec,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = validate_write(&spec, &body).and_then(|()| reject_read_only(&spec, &body)) {
+    if let Err(e) = validate_write(&spec, &body).and_then(|()| reject_read_only(&spec, &body, false)) {
         return e.into_response();
     }
     let ekey = match entity_key(&spec, key) {

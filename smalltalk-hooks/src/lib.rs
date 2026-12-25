@@ -2,15 +2,29 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, RwLock},
+    sync::{Arc, RwLock},
 };
 
-use include_dir::{Dir, include_dir};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use st::{Interpreter, InterpreterError, memory::Value, vm::execution::Execution};
+use st::{
+    Interpreter, InterpreterError,
+    memory::Value,
+    vm::{
+        error::RuntimeError,
+        execution::{Execution, ExecutionLimits},
+    },
+};
 use tracing::*;
 
-static RESOURCES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources");
+mod url;
+
+/// Grenzen je Aufruf. Der Grundwert entspricht im Release-Build einigen Sekunden; die
+/// Zugabe je Zeichen der uebergebenen Daten verhindert, dass grosse Listen ihn aufbrauchen.
+const MAX_INSTRUCTIONS: u64 = 5_000_000;
+const INSTRUCTIONS_PER_CHAR: u64 = 50;
+const MAX_CALL_DEPTH: usize = 1_000;
+/// Reicht auch im Debug-Build fuer `MAX_CALL_DEPTH` Ebenen.
+const SCRIPT_STACK: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum SmalltalkError {
@@ -103,6 +117,72 @@ Object subclass: ApplicationLog [
         <primitive: Pjl_ApplicationLog_write>
         ^self
     ]
+]
+
+"Eine zerlegte URL. Alle Texte sind dekodiert."
+Object subclass: PjlUrl [
+    | scheme host port path parameters fragment |
+
+    PjlUrl class >> parse: text [
+        | parts |
+        parts := self pjlParse: text.
+        parts isNil ifTrue: [^nil].
+        ^self basicNew pjlParts: parts
+    ]
+    PjlUrl class >> pjlParse: text [ <primitive: Pjl_Url_parse> ]
+    PjlUrl class >> pjlBuild: parts [ <primitive: Pjl_Url_build> ]
+
+    pjlParts: parts [
+        scheme := parts at: 1.
+        host := parts at: 2.
+        port := parts at: 3.
+        path := parts at: 4.
+        parameters := parts at: 5.
+        fragment := parts at: 6.
+        ^self
+    ]
+
+    scheme [ ^scheme ]
+    host [ ^host ]
+    port [ ^port ]
+    path [ ^path ]
+    path: segments [ path := segments ]
+    fragment [ ^fragment ]
+    fragment: text [ fragment := text ]
+
+    parameterNames [ ^parameters collect: [:pair | pair at: 1] ]
+    parametersDo: aBlock [
+        parameters do: [:pair | aBlock value: (pair at: 1) value: (pair at: 2)]
+    ]
+    parameter: name [
+        parameters do: [:pair | (pair at: 1) = name ifTrue: [^pair at: 2]].
+        ^nil
+    ]
+    parameter: name put: value [
+        | result found |
+        result := OrderedCollection new.
+        found := false.
+        parameters do: [:pair |
+            (pair at: 1) = name
+                ifFalse: [result add: pair]
+                ifTrue: [
+                    found ifFalse: [result add: {name. value}].
+                    found := true
+                ]
+        ].
+        found ifFalse: [result add: {name. value}].
+        parameters := result asArray.
+        ^value
+    ]
+    removeParameter: name [
+        parameters := parameters reject: [:pair | (pair at: 1) = name]
+    ]
+
+    asString [
+        ^PjlUrl pjlBuild: {scheme. host. port. path. parameters. fragment}
+    ]
+    printString [ ^self asString ]
+    displayString [ ^self asString ]
 ]
 
 Object subclass: Transcript [
@@ -218,33 +298,11 @@ Object subclass: PjlEntity [
 ]
 "#;
 
-// Extraction must happen exactly once per process: `include_dir` truncates files
-// while writing, so concurrent extraction lets another thread read an empty
-// kernel file and fail with "Parent class ... not found".
-static RESOURCE_ROOT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-
-fn resource_root() -> std::io::Result<&'static Path> {
-    RESOURCE_ROOT
-        .get_or_init(|| extract_resources().map_err(|e| e.to_string()))
-        .as_ref()
-        .map(PathBuf::as_path)
-        .map_err(|e| std::io::Error::other(e.clone()))
-}
-
-fn extract_resources() -> std::io::Result<PathBuf> {
-    let path = std::env::temp_dir().join(format!("pjl-server-smalltalk-{}", std::process::id()));
-    std::fs::create_dir_all(&path)?;
-    RESOURCES.extract(&path)?;
-    Ok(path)
-}
-
 fn build_interpreter() -> Result<Interpreter, InterpreterError> {
-    let root = resource_root().map_err(|e| InterpreterError::Bootstrap {
-        path: PathBuf::from("<smalltalk resources>"),
-        source: Box::new(e),
-    })?;
-    let interpreter = Interpreter::with_boot_file(root.join("boot.yaml"))?;
+    let interpreter = Interpreter::embedded(&["local/TCPServer.st"])?;
     interpreter.register_primitive("Pjl_ApplicationLog_write", Arc::new(write_log))?;
+    interpreter.register_primitive("Pjl_Url_parse", Arc::new(url::parse))?;
+    interpreter.register_primitive("Pjl_Url_build", Arc::new(url::build))?;
     Ok(interpreter)
 }
 
@@ -646,14 +704,67 @@ impl SmalltalkHooks {
             Receiver::Class => format!("^PjlEntity pjlResult: ({class} {method} ctx) or: ctx"),
             Receiver::EachRecord => format!("^{class} pjlReadList: ctx"),
         });
-        let _source = LogSource::enter(entity, method);
-        self.inner
-            .interpreter
-            .read()
-            .unwrap()
-            .eval(&source)
-            .map_err(|e| SmalltalkError::Script(format!("{entity}.{method}: {e}")))
+        // Ein Neuladen der Skripte muss nicht auf das Ende dieses Aufrufs warten.
+        let interpreter = self.inner.interpreter.read().unwrap().clone();
+        run_limited(&interpreter, &source, || LogSource::enter(entity, method))
+            .map_err(|message| SmalltalkError::Script(format!("{entity}.{method}: {message}")))
     }
+}
+
+/// Fuehrt den Quelltext mit begrenzten Anweisungen und begrenzter Tiefe aus. Eigener Thread,
+/// weil der Stack der Server-Threads schon bei geringer Tiefe ueberlaufen und damit den
+/// ganzen Prozess beenden wuerde.
+fn run_limited<G>(
+    interpreter: &Interpreter,
+    source: &str,
+    enter: impl FnOnce() -> G + Send,
+) -> Result<Value, String> {
+    let size = u64::try_from(source.len()).unwrap_or(u64::MAX);
+    let limits = ExecutionLimits {
+        max_instructions: Some(
+            size.saturating_mul(INSTRUCTIONS_PER_CHAR)
+                .saturating_add(MAX_INSTRUCTIONS),
+        ),
+        max_call_depth: Some(MAX_CALL_DEPTH),
+    };
+    let dispatch = dispatcher::get_default(Clone::clone);
+    let span = Span::current();
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("smalltalk-script".into())
+            .stack_size(SCRIPT_STACK)
+            .spawn_scoped(scope, move || {
+                dispatcher::with_default(&dispatch, || {
+                    let _span = span.enter();
+                    let _guard = enter();
+                    interpreter
+                        .eval_with_limits(source, limits)
+                        .map_err(|error| limit_message(&error).unwrap_or_else(|| error.to_string()))
+                })
+            })
+            .map_err(|error| format!("Skript-Thread: {error}"))?
+            .join()
+            .unwrap_or_else(|_| Err("Skript unerwartet abgebrochen".into()))
+    })
+}
+
+fn limit_message(error: &InterpreterError) -> Option<String> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(error) = cause {
+        match error.downcast_ref::<RuntimeError>() {
+            Some(RuntimeError::InstructionLimitExceeded) => {
+                return Some("Skript abgebrochen, zu viele Anweisungen (Endlosschleife?)".into());
+            }
+            Some(RuntimeError::CallDepthLimitExceeded { .. }) => {
+                return Some(
+                    "Skript abgebrochen, zu viele verschachtelte Aufrufe (endlose Rekursion?)"
+                        .into(),
+                );
+            }
+            _ => cause = error.source(),
+        }
+    }
+    None
 }
 
 struct ContextBuilder {
@@ -1254,24 +1365,6 @@ PjlEntity subclass: Log [
     }
 
     #[test]
-    fn concurrent_resource_access_sees_complete_kernel() {
-        let handles: Vec<_> = (0..16)
-            .map(|_| {
-                std::thread::spawn(|| {
-                    let root = resource_root().unwrap();
-                    let source =
-                        fs::read_to_string(root.join("smalltalk/kernel/ArrayColl.st")).unwrap();
-                    assert!(source.contains("SequenceableCollection subclass: ArrayedCollection"));
-                    build_interpreter().unwrap();
-                })
-            })
-            .collect();
-        for handle in handles {
-            handle.join().unwrap();
-        }
-    }
-
-    #[test]
     fn missing_script_is_no_hook() {
         let dir = tempfile::tempdir().unwrap();
         let hooks = SmalltalkHooks::load(dir.path()).unwrap();
@@ -1599,5 +1692,103 @@ PjlEntity subclass: Offer [
         hooks.before("Offer", "create", &mut payload).unwrap();
         assert_eq!(payload["title"], "Neu");
         assert_eq!(payload["region"], "Ulm");
+    }
+
+    #[test]
+    fn endless_scripts_are_stopped() {
+        let (_dir, hooks) = self_hooks(
+            "PjlEntity subclass: Offer [
+                down: n [ ^self down: n + 1 ]
+                deep: n [ n = 0 ifTrue: [^'unten']. ^self deep: n - 1 ]
+                beforeCreate: ctx [ self title: (self deep: 300) ]
+                beforePatch: ctx [ self down: 1 ]
+                beforeDelete: ctx [ [true] whileTrue: [] ] ]",
+        );
+        let mut payload = serde_json::json!({});
+        hooks.before("Offer", "create", &mut payload).unwrap();
+        assert_eq!(payload["title"], "unten");
+        let error = hooks.before("Offer", "patch", &mut payload).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Offer.beforePatch:: Skript abgebrochen, zu viele verschachtelte Aufrufe (endlose Rekursion?)"
+        );
+        // Kleine Grenze, damit der Test im Debug-Build nicht Sekunden dauert.
+        let interpreter = build_interpreter().unwrap();
+        let limits = ExecutionLimits {
+            max_instructions: Some(1_000),
+            max_call_depth: None,
+        };
+        let error = interpreter
+            .eval_with_limits("[true] whileTrue: []", limits)
+            .unwrap_err();
+        assert!(limit_message(&error).unwrap().contains("Endlosschleife"));
+    }
+
+    #[test]
+    fn urls_are_parsed_changed_and_built() {
+        let interpreter = build_interpreter().unwrap();
+        interpreter.load_source(BRIDGE_SOURCE).unwrap();
+        let eval = |url: &str, expression: &str| {
+            let source = format!("| u | u := PjlUrl parse: '{url}'. {expression}");
+            smalltalk_value_to_json(&interpreter.eval(&source).unwrap()).unwrap()
+        };
+        let url = "https://www.Example.com:8443/a%20b/M%C3%BCller?v=x%26y&t=3+4&leer&v=2#Teil%201";
+        for (expression, expected) in [
+            ("^u scheme", serde_json::json!("https")),
+            ("^u host", serde_json::json!("www.example.com")),
+            ("^u port", serde_json::json!(8443)),
+            ("^u path", serde_json::json!(["a b", "Müller"])),
+            (
+                "^u parameterNames",
+                serde_json::json!(["v", "t", "leer", "v"]),
+            ),
+            ("^u parameter: 'v'", serde_json::json!("x&y")),
+            ("^u parameter: 't'", serde_json::json!("3 4")),
+            ("^u parameter: 'leer'", serde_json::json!("")),
+            ("^u parameter: 'x'", serde_json::json!(null)),
+            ("^u fragment", serde_json::json!("Teil 1")),
+            (
+                "| n | n := ''. u parametersDo: [:k :w | n := n, k, '=', w, ';']. ^n",
+                serde_json::json!("v=x&y;t=3 4;leer=;v=2;"),
+            ),
+            (
+                "u removeParameter: 'leer'; parameter: 'v' put: 'ä/b'; parameter: 'n' put: 7.
+                 u path: #('x y'); fragment: nil. ^u asString",
+                serde_json::json!("https://www.example.com:8443/x%20y?v=%C3%A4%2Fb&t=3+4&n=7"),
+            ),
+        ] {
+            // Temporaere Variablen stehen in Smalltalk am Anfang.
+            let (declared, expression) = match expression.strip_prefix("| n | ") {
+                Some(rest) => ("| u n | u := PjlUrl parse: ", rest),
+                None => ("| u | u := PjlUrl parse: ", expression),
+            };
+            let source = format!("{declared}'{url}'. {expression}");
+            let value = interpreter.eval(&source).unwrap();
+            assert_eq!(
+                smalltalk_value_to_json(&value).unwrap(),
+                expected,
+                "{expression}"
+            );
+        }
+        // Unveraendert zusammengesetzt bleibt die Adresse gleich.
+        for url in [
+            "https://example.com/",
+            "https://example.com/a/b/",
+            "https://example.com/a?b=1#c",
+        ] {
+            assert_eq!(eval(url, "^u asString"), url);
+        }
+        assert_eq!(eval("https://example.com", "^u path size"), 0);
+        assert_eq!(
+            eval("https://user:geheim@example.com/a", "^u asString"),
+            "https://example.com/a"
+        );
+        for invalid in ["", "kein link", "/pfad", "mailto:a@example.com"] {
+            assert_eq!(eval(invalid, "^u isNil"), true, "{invalid}");
+        }
+        let error = interpreter
+            .eval("^PjlUrl parse: 'https://example.com/%F0%9F%98%80'")
+            .unwrap_err();
+        assert!(error.to_string().contains("nicht darstellen"), "{error}");
     }
 }

@@ -22,6 +22,7 @@ Dieses Dokument zeigt fertige Lösungen für drei Aufgaben:
 
 Die Abschnitte 1 und 2 enthalten die Grundlagen, auf denen alle Lösungen aufbauen. Abschnitt 6
 führt alles in einem Skript zusammen, Abschnitt 7 listet die Stolperfallen der Smalltalk-Umgebung.
+Abschnitt 9 beschreibt die Funktionen für Texte, Zahlen und URLs.
 Den allgemeinen Überblick über Skripte und Aktionen gibt `customizing-de.md`, Abschnitt 11.
 
 Alle Beispiele verwenden die Entität `Offer` (Angebot) mit diesen Feldern:
@@ -177,35 +178,13 @@ PjlEntity subclass: AppEntity [
 
     "Macht aus '9.5' die Zahl 9.5. Zahlen und nil bleiben unverändert."
     zahl: wert [
-        | ziffern summe teiler hatPunkt negativ zeichen stelle |
-        wert = nil ifTrue: [^nil].
+        | zahl |
+        wert isNil ifTrue: [^nil].
         wert isNumber ifTrue: [^wert].
         (self istLeer: wert) ifTrue: [^nil].
-        ziffern := '0123456789'.
-        summe := 0.
-        teiler := 1.
-        hatPunkt := false.
-        negativ := false.
-        1 to: wert size do: [:i |
-            zeichen := wert at: i.
-            (i = 1 and: [zeichen = $-])
-                ifTrue: [negativ := true]
-                ifFalse: [
-                    (zeichen = $. and: [hatPunkt not])
-                        ifTrue: [hatPunkt := true]
-                        ifFalse: [
-                            stelle := ziffern indexOf: zeichen.
-                            stelle = 0 ifTrue: [
-                                self error: '"', wert, '" ist keine gültige Zahl'
-                            ].
-                            summe := summe * 10 + stelle - 1.
-                            hatPunkt ifTrue: [teiler := teiler * 10]
-                        ]
-                ]
-        ].
-        negativ ifTrue: [summe := summe negated].
-        teiler = 1 ifTrue: [^summe].
-        ^summe * 1.0 / teiler
+        zahl := wert asNumber.
+        zahl isNil ifTrue: [self error: '"', wert, '" ist keine gültige Zahl'].
+        ^zahl
     ]
 ]
 ```
@@ -406,8 +385,8 @@ geprüft wurden.
   der Benutzer dann sieht.
 * **Die erste Meldung gewinnt.** `self error:` beendet die Verarbeitung sofort. Sollen mehrere
   Probleme zugleich gemeldet werden, sammelt man sie wie in `pruefePflichtfelder:`.
-* **Zahlen lassen sich nicht direkt in den Text einbauen.** `'Menge: ', 3` und `3 printString`
-  funktionieren nicht. Grenzwerte gehören als fester Text in die Meldung.
+* **Zahlen vor dem Verketten umwandeln:** `'Menge: ', 3 printString`. Ohne `printString` bricht die
+  Verkettung ab.
 * **Meldungen einzeilig halten.** Der Server übernimmt nur die erste Zeile.
 
 ## 5. Werte auf Basis anderer Werte ergänzen
@@ -624,14 +603,11 @@ AppEntity subclass: Offer [
 ## 7. Stolperfallen der Smalltalk-Umgebung
 
 Der eingebaute Interpreter bietet nur einen Teil der üblichen Smalltalk-Klassen. Methoden aus einem
-Lehrbuch oder aus `smalltalk-hooks/resources/` funktionieren deshalb nicht immer.
+Lehrbuch oder aus den Smalltalk-Dateien von `pjl-st` funktionieren deshalb nicht immer.
 
 | Nicht verwenden | Verhalten | Stattdessen |
 |---|---|---|
 | `PjlJsonObject new` | Fehler | `PjlJsonObject basicNew`, danach `initialize` |
-| `3 printString`, `3 asString` | Fehler | fester Text; im Log `ApplicationLog info: 3` |
-| `'12' asNumber` | Fehler | `self zahl: '12'` |
-| `asUppercase`, `asLowercase`, `trimSeparators` | Fehler | Logik der Entität in Rhai |
 | `[...] on: Error do: [...]` | Fehler | Werte vorher prüfen |
 | `Date today`, `DateTime now` | Fehler | kein Ersatz in Smalltalk |
 | `x displayNl`, `x printNl` | Fehler | `ApplicationLog info: x` (Abschnitt 3) |
@@ -640,8 +616,9 @@ Bewährt haben sich dagegen `,` zum Verketten, `size`, `=`, `~=`, `copyFrom:to:`
 `endsWith:`, `indexOf:`, `occurrencesOf:`, `includes:`, `between:and:`, `max:`, `do:`, `select:`,
 `collect:` und `inject:into:`.
 
-**Endlosschleifen:** Für Smalltalk-Skripte gibt es kein Zeitlimit. Eine Schleife ohne Ende blockiert
-die Anfrage dauerhaft.
+**Endlosschleifen und endlose Rekursion** bricht der Server ab. Je Aufruf sind etwa 5 Millionen
+Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufrufe. Auch Blöcke wie in
+`ifTrue: [...]` zählen als Aufruf. Die Meldung lautet `Skript abgebrochen, zu viele ...`.
 
 ## 8. Testen und Fehler finden
 
@@ -662,3 +639,64 @@ die Anfrage dauerhaft.
 | `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | Im Payload steht ein nicht speicherbarer Wert, z. B. eine `OrderedCollection`. |
 | `Hier gibt es keinen Datensatz` | `beforeRead:` steht nicht auf der Klassenseite und greift auf `self` zu. |
 | Ergänzter Wert erscheint erst nach dem Neuladen | `side_effects` am Quellfeld fehlt (Abschnitt 5). |
+
+## 9. Texte, Zahlen und URLs
+
+### Texte und Zahlen
+
+| Ausdruck | Ergebnis |
+|---|---|
+| `'Straße' asUppercase`, `'ABC' asLowercase` | `'STRASSE'`, `'abc'` |
+| `'  a b ' trimSeparators` | `'a b'` |
+| `'Hannover' includesSubstring: 'nov'` | `true` |
+| `'a/b//c' substrings: '/'` | Array mit `'a'`, `'b'`, `'c'`; leere Teile entfallen |
+| `'9.5' asNumber`, `'12' asInteger` | `9.5`, `12`; `nil`, wenn der Text keine Zahl ist |
+| `3 printString`, `28.5 printString` | `'3'`, `'28.5'` |
+
+`asNumber` kennt nur den Dezimalpunkt: `'9,5' asNumber` ergibt `nil`.
+
+### URLs zerlegen
+
+`PjlUrl parse:` zerlegt eine Adresse. Ist der Text `nil` oder keine vollständige URL mit Host, ist das
+Ergebnis `nil`. Die Seite wird nicht aufgerufen.
+
+```smalltalk
+| url |
+url := PjlUrl parse: 'https://www.Example.com/shop/M%C3%BCller?id=7&utm_source=mail#info'.
+```
+
+| Ausdruck | Ergebnis |
+|---|---|
+| `url scheme`, `url host` | `'https'`, `'www.example.com'` |
+| `url port` | `nil`, weil es der Standardport ist |
+| `url path` | Array mit `'shop'`, `'Müller'` |
+| `url parameter: 'id'` | `'7'`; `nil`, wenn der Parameter fehlt |
+| `url parameterNames` | Array mit `'id'`, `'utm_source'` |
+| `url parametersDo: [:name :wert \| ...]` | läuft über alle Parameter |
+| `url fragment` | `'info'` |
+| `url asString` | die zusammengesetzte Adresse |
+
+Ändern lässt sich eine URL mit `parameter:put:`, `removeParameter:`, `path:` und `fragment:`. Dieses
+Beispiel speichert die Adresse ohne Tracking-Parameter:
+
+```smalltalk
+PjlEntity subclass: Link [
+    beforePatch: ctx [
+        | url |
+        (self hasChanged: 'url') ifFalse: [^self].
+        url := PjlUrl parse: self url.
+        url isNil ifTrue: [self error: 'Bitte eine vollständige Adresse mit https:// angeben'].
+        url parameterNames do: [:name |
+            (name startsWith: 'utm_') ifTrue: [url removeParameter: name]
+        ].
+        url fragment: nil.
+        self url: url asString.
+        self host: url host
+    ]
+]
+```
+
+* **Zugangsdaten:** Benutzer und Kennwort in einer Adresse (`https://name:kennwort@...`) verwirft
+  `PjlUrl`. Parameter wie `token` bleiben erhalten; solche Werte sollte das Skript entfernen.
+* **Umlaut-Domains** erscheinen in `host` in der technischen Form, etwa `xn--mller-kva.de`.
+* **Emojis** und andere seltene Zeichen in einer Adresse führen zu einer Fehlermeldung.

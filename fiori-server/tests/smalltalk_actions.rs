@@ -354,3 +354,37 @@ PjlEntity subclass: Order [
     assert_eq!(stored["name"], "A (planned)");
     assert_eq!(stored["status"], "started");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn slow_script_does_not_block_other_tasks() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Order.st"),
+        "PjlEntity subclass: Order [ beforeCreate: ctx [ | i | i := 0. [i < 20000] whileTrue: [i := i + 1] ] ]",
+    )
+    .unwrap();
+    let mut active = dictionary();
+    active.activate();
+    let schema = spec_schema::schema_from_ddic(&active).unwrap();
+    let mut store: Arc<dyn DraftDataStore> = Arc::new(
+        RelationalStore::open_in_memory(Arc::new(StaticSchema::new(schema)))
+            .await
+            .unwrap(),
+    );
+    for hook in SmalltalkExtension::new(SmalltalkHooks::load(dir.path()).unwrap()).hooks() {
+        store = fiori_server::hook::Extender::new(store, hook).unwrap();
+    }
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let finished = done.clone();
+    let script = tokio::spawn(async move {
+        store.create_entity("OrderSet", &json!({})).await.unwrap();
+        finished.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    // Der einzige Worker fuehrt das Skript aus; diese Aufgabe muss trotzdem laufen.
+    let other = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        done.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    assert!(!other.await.unwrap(), "die andere Aufgabe hat gewartet");
+    script.await.unwrap();
+}

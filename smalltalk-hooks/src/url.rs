@@ -113,9 +113,7 @@ fn decoded(part: &str) -> ResultValue {
 }
 
 fn string(value: &str) -> ResultValue {
-    SmalltalkString::new(value)
-        .map(Value::String)
-        .map_err(|_| "Die URL enthaelt Zeichen, die Skripte nicht darstellen koennen".into())
+    Ok(Value::String(SmalltalkString::new(value)?))
 }
 
 fn array(items: Vec<Value>) -> Value {

@@ -702,7 +702,6 @@ PjlEntity subclass: Link [
 * **Zugangsdaten:** Benutzer und Kennwort in einer Adresse (`https://name:kennwort@...`) verwirft
   `PjlUrl`. Parameter wie `token` bleiben erhalten; solche Werte sollte das Skript entfernen.
 * **Umlaut-Domains** erscheinen in `host` in der technischen Form, etwa `xn--mller-kva.de`.
-* **Emojis** und andere seltene Zeichen in einer Adresse führen zu einer Fehlermeldung.
 
 ## 10. Andere Datensätze lesen und schreiben
 
@@ -778,4 +777,3 @@ Benutzer die URL später ändert.
 * **Listen:** Ein `find` in `afterRead:` läuft für jeden Satz der Liste einzeln.
 * **Werte:** Suchwerte sind Texte, Zahlen, `true`, `false` oder `nil`. Felder mit fester Werteliste
   heißen hier `<feld>_ID` und enthalten die ID des Eintrags, nicht den Code.
-* **Emojis** in einem Feld führen beim Lesen des Satzes durch ein Skript zu einer Fehlermeldung.

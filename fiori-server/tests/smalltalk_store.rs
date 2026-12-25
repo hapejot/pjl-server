@@ -423,3 +423,27 @@ async fn too_many_records_are_an_error() {
     let error = server.link(json!({})).await.unwrap_err();
     assert!(error.contains("mehr als 1000 Treffer"), "{error}");
 }
+
+#[tokio::test]
+async fn emojis_pass_through_scripts() {
+    let server = server(&[(
+        "Link",
+        "PjlEntity subclass: Link [
+            beforeCreate: mode [
+                | url site |
+                url := PjlUrl parse: self url.
+                site := Site new name: self result; host: (url parameter: 'q'); save; yourself.
+                self result: (Site find: 'name' is: self result) name , ' ' , site host , ' ' , self result size printString
+            ]
+        ]",
+    )])
+    .await;
+    let link = server
+        .link(json!({"url": "https://example.com/?q=%F0%9F%98%80", "result": "Musik 🎵"}))
+        .await
+        .unwrap();
+    assert_eq!(link["result"], "Musik 🎵 😀 7");
+    let sites = server.all("SiteSet").await;
+    assert_eq!(sites[0]["name"], "Musik 🎵");
+    assert_eq!(sites[0]["host"], "😀");
+}

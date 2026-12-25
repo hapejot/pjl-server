@@ -375,7 +375,9 @@ impl ActionHandler for SmalltalkAction {
         })
         .map_err(|error| ActionError::Failed(error.to_string()))?;
         let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
-        state.store.patch_entity(&self.set, key, &patch).await?;
+        if patch.as_object().is_some_and(|fields| !fields.is_empty()) {
+            state.store.patch_entity(&self.set, key, &patch).await?;
+        }
         let updated = state
             .store
             .read_entity(&self.set, key, &ODataQuery::new())

@@ -48,8 +48,8 @@
                   "side_effects": ["url", "name", "site_ID", "kind", "preview"]}},
         {"Atom": {"name": "url", "label": "Adresse", "edm_type": "Edm.String", "max_length": 2000, "link": true,
                   "side_effects": ["url", "name", "site_ID", "kind", "preview"]}},
-        {"Atom": {"name": "kind", "label": "Art", "edm_type": "Edm.String", "max_length": 100}},
-        {"Atom": {"name": "preview", "label": "Erkannt", "edm_type": "Edm.String", "max_length": 4000}}
+        {"Atom": {"name": "kind", "label": "Art", "edm_type": "Edm.String", "max_length": 100, "computed": true}},
+        {"Atom": {"name": "preview", "label": "Erkannt", "edm_type": "Edm.String", "max_length": 4000, "computed": true}}
       ],
       "list_views": [{"name": "default", "columns": [{"field": "name"}, {"field": "site"}, {"field": "kind"}, {"field": "url"}]}],
       "selection_fields": ["kind"],

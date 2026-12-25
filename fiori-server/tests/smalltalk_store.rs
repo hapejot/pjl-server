@@ -34,9 +34,12 @@ fn dictionary(with_action: bool) -> DataDictionary {
         "entities": [
             {"name": "Site", "package": "test", "type_name_plural": "Sites",
              "fields": [text("host"), text("name"),
-                {"Atom": {"name": "hits", "label": "Hits", "edm_type": "Edm.Int32"}}]},
+                {"Atom": {"name": "hits", "label": "Hits", "edm_type": "Edm.Int32"}},
+                {"Atom": {"name": "seen", "label": "Seen", "edm_type": "Edm.String", "computed": true}}]},
             {"name": "Link", "package": "test", "type_name_plural": "Links",
-             "fields": [text("url"), text("host"), text("result")],
+             "fields": [text("url"), text("host"), text("result"),
+                {"Atom": {"name": "origin", "label": "Origin", "edm_type": "Edm.String", "immutable": true}},
+                {"Atom": {"name": "state", "label": "State", "edm_type": "Edm.String", "computed": true}}],
              "actions": actions},
             {"name": "LinkParameter", "package": "test", "type_name_plural": "LinkParameters",
              "fields": [text("name"), text("value")]},
@@ -121,6 +124,25 @@ impl Server {
             .iter()
             .map(|record| serde_json::to_value(record).unwrap())
             .collect()
+    }
+
+    /// Aenderung von aussen, wie durch die Oberflaeche.
+    async fn patch(&self, id: &str, data: Value) -> (u16, String) {
+        let response = srv::router()
+            .with_state(self.state.clone())
+            .oneshot(
+                axum::http::Request::patch(format!("/LinkSet(ID={id},IsActiveEntity=true)"))
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(data.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
     async fn run(&self, id: &str) -> String {
@@ -446,4 +468,59 @@ async fn emojis_pass_through_scripts() {
     let sites = server.all("SiteSet").await;
     assert_eq!(sites[0]["name"], "Musik 🎵");
     assert_eq!(sites[0]["host"], "😀");
+}
+
+/// Schreibgeschuetzte Felder: gesperrt fuer Eingaben von aussen, offen fuer Skripte.
+#[tokio::test]
+async fn scripts_may_change_read_only_fields() {
+    let script = r#"
+PjlEntity subclass: Link [
+    beforePatch: ctx [ self state: 'patch'; origin: 'patch' ]
+    action_run: ctx [
+        (Site find: 'host' is: 'a.example') seen: 'ja'; save.
+        self state: 'aktion'; origin: 'aktion'
+    ]
+]
+"#;
+    // Ohne beforePatch: bleibt der Wert der Aktion stehen.
+    let action_only = script.replace(
+        "beforePatch: ctx [ self state: 'patch'; origin: 'patch' ]",
+        "",
+    );
+    for (script, after_action) in [(script, "patch"), (action_only.as_str(), "aktion")] {
+        let server = server(&[("Link", script)]).await;
+        let site = json!({"host": "a.example", "IsActiveEntity": true});
+        server.store.create_entity("SiteSet", &site).await.unwrap();
+        let link = server.link(json!({"origin": "neu"})).await.unwrap();
+        let id = link["ID"].as_str().unwrap();
+
+        for field in ["state", "origin"] {
+            let (status, body) = server
+                .patch(id, json!({"url": "x", field: "von aussen"}))
+                .await;
+            assert_eq!(status, 409, "{body}");
+            assert!(body.contains("ist schreibgeschützt"), "{body}");
+        }
+        let link = &server.all("LinkSet").await[0];
+        assert_eq!(
+            (&link["url"], &link["origin"]),
+            (&Value::Null, &json!("neu"))
+        );
+
+        let (status, body) = server.patch(id, json!({"url": "x"})).await;
+        assert_eq!(status, 204, "{body}");
+        let link = &server.all("LinkSet").await[0];
+        let expected = if after_action == "patch" {
+            "patch"
+        } else {
+            "neu"
+        };
+        assert_eq!(link["origin"], expected);
+
+        server.run(id).await;
+        let link = &server.all("LinkSet").await[0];
+        assert_eq!(link["state"], after_action);
+        assert_eq!(link["origin"], after_action);
+        assert_eq!(server.all("SiteSet").await[0]["seen"], "ja");
+    }
 }

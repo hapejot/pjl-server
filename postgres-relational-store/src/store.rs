@@ -980,14 +980,6 @@ impl PostgresStore {
                 if !set.has_column(field) {
                     return Err(StoreError::PropertyNotFound(format!("{set_name}.{field}")));
                 }
-                let column = set
-                    .get_column(field)
-                    .map_err(|e| StoreError::Metadata(e.to_string()))?;
-                if column.is_immutable_on_change() {
-                    return Err(StoreError::Conflict(format!(
-                        "{set_name}.{field} ist unveraenderlich"
-                    )));
-                }
             }
         }
         // Lesen, Zusammenfuehren und Schreiben sind ein Vorgang - sonst

@@ -52,7 +52,8 @@ Anzahl der Teile muss übereinstimmen. Passen mehrere Muster, gilt das mit den m
 ## Zu beachten
 
 * Einen selbst vergebenen Titel behält der Link auch, wenn sich die Adresse ändert.
-* Site, Art, **Erkannt** und Parameter werden bei jedem Speichern neu ermittelt; eigene Eingaben gehen verloren.
+* **Art** und **Erkannt** sind schreibgeschützt, nur das Skript setzt sie. Die Site wird bei jedem
+  Speichern neu ermittelt; eine eigene Auswahl geht verloren.
 * Alle Parameter werden gespeichert, auch vertrauliche wie `token`. Solche Adressen nicht importieren.
 * **Links neu auswerten** ist für einige hundert Links je Site gedacht. Mit 600 Links lief die Aktion
   durch, bei 990 brach sie am Anweisungslimit für Skripte ab. Bereits ausgewertete Links bleiben dann

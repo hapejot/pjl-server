@@ -1097,6 +1097,28 @@ fn validate_write(spec: &EntitySpec, body: &Value) -> Result<(), ODataError> {
     Ok(())
 }
 
+/// Schreibgeschuetzte Felder lehnt der Server nur bei Eingaben von aussen ab. Hooks und
+/// Skripte laufen danach und duerfen sie setzen.
+fn reject_read_only(spec: &EntitySpec, body: &Value) -> Result<(), ODataError> {
+    for field in spec.fields() {
+        if let FieldSpec::Atom {
+            name,
+            computed,
+            immutable,
+            ..
+        } = field
+        {
+            if (*computed || *immutable) && body.get(name).is_some() {
+                return Err(ODataError::from_store(StoreError::Conflict(format!(
+                    "{}.{name} ist schreibgeschützt",
+                    spec.name()
+                ))));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_query(
     state: &AppState,
     spec: &EntitySpec,
@@ -1945,7 +1967,7 @@ async fn patch_handler(
         Ok(spec) => spec,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = validate_write(&spec, &body) {
+    if let Err(e) = validate_write(&spec, &body).and_then(|()| reject_read_only(&spec, &body)) {
         return e.into_response();
     }
     let ekey = match entity_key(&spec, key) {

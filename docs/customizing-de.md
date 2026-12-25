@@ -376,8 +376,8 @@ Der OData-Aufruf ist `POST /Service/<Entity>Set(<Schlüssel>)/Service.starten`
 mit leerem JSON-Objekt. `ctx.record` enthält den gelesenen Satz, `ctx.patch` die
 zu ändernden Felder. Die Funktion muss `ctx` mit einem nichtleeren Patch
 zurückgeben. Ein `throw` meldet einen Fehler; es wird nichts geschrieben.
-Nur eigene, nicht berechnete und nicht unveränderliche Felder dürfen geändert
-werden. Felder mit Festwertliste setzt das Skript über den **Code** des Eintrags
+Geändert werden dürfen alle eigenen Felder außer dem Schlüssel und Beziehungen, auch
+schreibgeschützte (`computed`, `immutable`). Felder mit Festwertliste setzt das Skript über den **Code** des Eintrags
 (z. B. `ctx.patch.status = "in_progress"`); der Server speichert daraus die
 Referenz `status_ID`. Ein unbekannter Code wird mit der Liste der erlaubten
 Codes abgelehnt. Der normale Patch einschließlich der Store-Hooks wird verwendet.

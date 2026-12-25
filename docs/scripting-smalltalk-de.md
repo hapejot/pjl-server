@@ -113,6 +113,10 @@ Drei Besonderheiten:
 * **Einzelne Eigenschaft:** Liest ein Client nur ein Feld (`ctx kind = 'property'`), kennt `self` in
   `afterRead:` nur dieses Feld und den Schlüssel.
 
+**Schreibgeschützte Felder** (`"computed": true` oder `"immutable": true` in der `ddic.json`) kann in
+der Oberfläche niemand überschreiben, ein Skript dagegen schon: in allen Ereignissen und Aktionen, am
+eigenen Satz und an Sätzen anderer Entitäten. Sie eignen sich damit für alles, was ein Skript ermittelt.
+
 Felder mit fester Werteliste setzt eine Aktion über den Code:
 `self at: 'status' put: 'in_progress'`.
 

@@ -400,8 +400,8 @@ geprüft wurden.
 
 ### Zu beachten
 
-* **Auf `nil` mit `= nil` prüfen, nicht mit `isNil`.** `nil isNil` liefert in dieser Umgebung
-  `false`; eine solche Prüfung greift nie (siehe Abschnitt 7).
+* **Auf `nil` prüfen:** `x isNil`, `x notNil`, `x ifNil: [...]` und `x ifNotNil: [:wert | ...]`
+  funktionieren wie üblich, `x = nil` ebenso.
 * **Vor jedem Vergleich auf `nil` prüfen.** `nil < 1` bricht mit einer technischen Meldung ab, die
   der Benutzer dann sieht.
 * **Die erste Meldung gewinnt.** `self error:` beendet die Verarbeitung sofort. Sollen mehrere
@@ -628,8 +628,6 @@ Lehrbuch oder aus `smalltalk-hooks/resources/` funktionieren deshalb nicht immer
 
 | Nicht verwenden | Verhalten | Stattdessen |
 |---|---|---|
-| `x isNil`, `x notNil` | für `nil` falsches Ergebnis, **ohne Fehlermeldung** | `x = nil`, `x ~= nil` |
-| `x ifNotNil: [...]` | Fehler | `x = nil ifFalse: [...]` |
 | `PjlJsonObject new` | Fehler | `PjlJsonObject basicNew`, danach `initialize` |
 | `3 printString`, `3 asString` | Fehler | fester Text; im Log `ApplicationLog info: 3` |
 | `'12' asNumber` | Fehler | `self zahl: '12'` |

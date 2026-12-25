@@ -524,3 +524,24 @@ PjlEntity subclass: Link [
         assert_eq!(server.all("SiteSet").await[0]["seen"], "ja");
     }
 }
+
+/// Programmierfehler nennen Methode und Selektor, in Ereignissen wie in Aktionen.
+#[tokio::test]
+async fn script_bugs_are_reported_readably() {
+    let script = r#"
+PjlEntity subclass: Link [
+    beforePatch: ctx [ self gibt: 1 esNicht: 2 ]
+    action_run: ctx [ self gibt: 1 esNicht: 2 ]
+]
+"#;
+    let server = server(&[("Link", script)]).await;
+    let link = server.link(json!({})).await.unwrap();
+    let id = link["ID"].as_str().unwrap();
+    let (_, patch) = server.patch(id, json!({"url": "x"})).await;
+    for (body, method) in [(patch, "beforePatch"), (server.run(id).await, "action_run")] {
+        let expected =
+            format!("Skriptfehler in Link.{method}: Link does not understand #gibt:esNicht:");
+        assert!(body.contains(&expected), "{body}");
+        assert!(!body.contains("stack"), "{body}");
+    }
+}

@@ -99,8 +99,8 @@ pub type Extensions = Vec<Arc<dyn Extension>>;
 /// Fehler einer Erweiterungs-Aktion. Wird in `srv` auf einen OData-Fehler abgebildet.
 /// Prueft den Patch einer Skript-Aktion und bildet ihn auf Store-Spalten ab.
 ///
-/// Erlaubt sind Atome (ausser `computed`/`immutable`), Measures und Felder mit
-/// Festwertliste. Letztere sind im aktiven Modell Lookups mit Spalte `{feld}_ID`;
+/// Erlaubt sind Atome (auch `computed`/`immutable`, die nur fuer Eingaben von aussen
+/// gesperrt sind), Measures und Felder mit Festwertliste. Letztere sind im aktiven Modell Lookups mit Spalte `{feld}_ID`;
 /// das Skript setzt den Code (`status = "done"`), gespeichert wird die ID des Eintrags.
 pub fn resolve_action_patch(
     ddic: &spec::data_dictionary::DataDictionary,
@@ -121,14 +121,7 @@ pub fn resolve_action_patch(
             return Err(rejected());
         }
         match entity.field_by_name(&field) {
-            Some(spec::FieldSpec::Atom {
-                computed,
-                immutable,
-                ..
-            }) if !computed && !immutable => {
-                resolved.insert(field, value);
-            }
-            Some(spec::FieldSpec::Measure { .. }) => {
+            Some(spec::FieldSpec::Atom { .. } | spec::FieldSpec::Measure { .. }) => {
                 resolved.insert(field, value);
             }
             Some(spec::FieldSpec::Lookup { .. }) => {

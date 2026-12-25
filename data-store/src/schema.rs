@@ -97,6 +97,8 @@ pub enum ColumnRole {
     Unit { for_column: String },
 }
 
+/// Regel fuer Eingaben von aussen. Der Store prueft sie nicht, denn Hooks und Skripte
+/// duerfen jedes Feld schreiben; zustaendig ist die Service-Schicht.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WritePolicy {
     /// Client darf den Wert jederzeit setzen/ändern.
@@ -105,7 +107,7 @@ pub enum WritePolicy {
     WriteOnCreate,
     /// Server berechnet den Wert bei jeder Operation neu, Client schreibt nie.
     Computed,
-    /// Server berechnet den Wert einmalig beim Anlegen, danach für niemanden mehr änderbar.
+    /// Server berechnet den Wert einmalig beim Anlegen, danach unveränderlich.
     ComputedOnCreate,
 }
 
@@ -179,10 +181,6 @@ impl Column {
 
     pub fn is_key(&self) -> bool {
         matches!(self.role, ColumnRole::Key)
-    }
-
-    pub fn is_immutable_on_change(&self) -> bool {
-        !(self.write_policy == WritePolicy::Writable)
     }
 }
 

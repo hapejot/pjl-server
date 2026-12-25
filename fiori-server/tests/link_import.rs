@@ -262,6 +262,13 @@ async fn the_draft_shows_the_result_while_typing() {
     let link = app.send("GET", &path, json!({})).await.unwrap();
     assert_eq!(app.site(&link).await, "ticket.example.com");
 
+    // Art und Vorschau setzt nur das Skript.
+    for field in ["kind", "preview"] {
+        let error = patch(json!({field: "von Hand"})).await.unwrap_err();
+        assert!(error.contains("ist schreibgeschützt"), "{error}");
+    }
+    assert_eq!(state().await, expected);
+
     // Eigener Titel bleibt, ein geleerter wird neu ermittelt.
     patch(json!({"name": "Meiner"})).await.unwrap();
     let other = "https://docs.example.org/a?lang=de";

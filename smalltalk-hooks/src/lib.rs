@@ -7,7 +7,7 @@ use std::{
 
 use include_dir::{Dir, include_dir};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use st::{Interpreter, InterpreterError, memory::Value};
+use st::{Interpreter, InterpreterError, memory::Value, vm::execution::Execution};
 use tracing::*;
 
 static RESOURCES: Dir<'static> = include_dir!("$CARGO_MANIFEST_DIR/resources");
@@ -56,6 +56,16 @@ Object subclass: PjlJsonObject [
         ^value
     ]
 
+    includesKey: key [
+        | i |
+        i := 1.
+        [i <= count] whileTrue: [
+            ((keys at: i) = key) ifTrue: [^true].
+            i := i + 1
+        ].
+        ^false
+    ]
+
     keys [ ^keys ]
     values [ ^values ]
     count [ ^count ]
@@ -102,7 +112,95 @@ Object subclass: Transcript [
     Transcript class >> nl [ ^self ]
 ]
 
+"Eine Instanz ist der Datensatz des laufenden Ereignisses. pjlMode legt fest, wohin
+ Aenderungen gehen: 'payload', 'patch', 'property' oder 'none'."
 Object subclass: PjlEntity [
+    | pjlContext pjlBase pjlMode |
+
+    PjlEntity class >> pjlFor: ctx base: base mode: mode [
+        ^self basicNew pjlContext: ctx base: base mode: mode
+    ]
+    PjlEntity class >> pjlResult: result or: ctx [
+        (PjlContext == result class) ifTrue: [^result].
+        ^ctx
+    ]
+    "Ein Aufruf von afterRead: je Satz der Liste."
+    PjlEntity class >> pjlReadList: ctx [
+        | list items i item |
+        list := self pjlResult: (self afterReadList: ctx) or: ctx.
+        items := list payload.
+        i := 1.
+        [i <= items size] whileTrue: [
+            item := PjlContext basicNew.
+            item set: ctx set.
+            item op: ctx op.
+            item kind: 'entity'.
+            item key: nil.
+            item property: nil.
+            item current: nil.
+            item query: nil.
+            item record: nil.
+            item patch: nil.
+            item payload: (items at: i).
+            item := self
+                pjlResult: ((self pjlFor: item base: nil mode: 'payload') afterRead: item)
+                or: item.
+            items at: i put: item payload.
+            i := i + 1
+        ].
+        ^list
+    ]
+    "Vor dem Lesen gibt es keinen Datensatz, deshalb auf der Klassenseite."
+    PjlEntity class >> beforeRead: ctx [
+        ^(self pjlFor: nil base: nil mode: 'none') beforeRead: ctx
+    ]
+    PjlEntity class >> afterReadList: ctx [ ^ctx ]
+
+    pjlContext: ctx base: base mode: mode [
+        pjlContext := ctx.
+        pjlBase := base.
+        pjlMode := mode.
+        ^self
+    ]
+    pjlTarget [
+        pjlMode = 'payload' ifTrue: [^pjlContext payload].
+        pjlMode = 'patch' ifTrue: [^pjlContext patch].
+        ^nil
+    ]
+
+    at: key [
+        | target |
+        pjlContext = nil ifTrue: [self error: 'Hier gibt es keinen Datensatz'].
+        (pjlMode = 'property' and: [key = pjlContext property])
+            ifTrue: [^pjlContext payload].
+        target := self pjlTarget.
+        target = nil ifFalse: [
+            (target includesKey: key) ifTrue: [^target at: key]
+        ].
+        pjlBase = nil ifTrue: [^nil].
+        ^pjlBase at: key
+    ]
+    at: key put: value [
+        pjlContext = nil ifTrue: [self error: 'Hier gibt es keinen Datensatz'].
+        pjlMode = 'none'
+            ifTrue: [self error: 'Der Datensatz kann hier nicht geaendert werden: ', key].
+        pjlMode = 'property' ifTrue: [
+            key = pjlContext property ifTrue: [pjlContext payload: value].
+            ^value
+        ].
+        (pjlMode = 'patch' and: [pjlContext patch = nil])
+            ifTrue: [pjlContext patch: PjlJsonObject basicNew initialize].
+        ^self pjlTarget at: key put: value
+    ]
+    "Steht das Feld in dieser Operation zur Aenderung an?"
+    hasChanged: key [
+        | target |
+        pjlContext = nil ifTrue: [^false].
+        target := self pjlTarget.
+        target = nil ifTrue: [^false].
+        ^target includesKey: key
+    ]
+
     beforeCreate: ctx [ ^ctx ]
     beforePatch: ctx [ ^ctx ]
     beforeDelete: ctx [ ^ctx ]
@@ -210,6 +308,41 @@ struct Inner {
     scripts: RwLock<BTreeMap<String, String>>,
     errors: RwLock<BTreeMap<String, String>>,
     dir: RwLock<PathBuf>,
+    /// Feldnamen je Set, aus denen die Zugriffsmethoden entstehen.
+    fields: RwLock<BTreeMap<String, Vec<String>>>,
+}
+
+/// Empfaenger eines Hook-Aufrufs.
+enum Receiver {
+    /// Der Datensatz: Ausdruck fuer den gespeicherten Stand und Ziel der Aenderungen.
+    Record {
+        base: &'static str,
+        mode: &'static str,
+    },
+    /// Die Klasse selbst.
+    Class,
+    /// Jeder Satz der Liste im Payload.
+    EachRecord,
+}
+
+const ACTIVE: &str = "(ctx current = nil ifTrue: [nil] ifFalse: [ctx current at: 'active'])";
+const DRAFT: &str = "(ctx current = nil ifTrue: [nil] ifFalse: [ctx current at: 'draft'])";
+
+fn before_receiver(op: &str, key: Option<&serde_json::Value>) -> Receiver {
+    let addressed = match key.and_then(|key| key["IsActiveEntity"].as_bool()) {
+        Some(true) => ACTIVE,
+        Some(false) => DRAFT,
+        None => "nil",
+    };
+    let (base, mode) = match op {
+        "create" => ("nil", "payload"),
+        "patch" => (addressed, "payload"),
+        "draft_activate" | "draft_prepare" => (DRAFT, "patch"),
+        "draft_edit" => (ACTIVE, "none"),
+        "delete" => (addressed, "none"),
+        _ => ("nil", "payload"),
+    };
+    Receiver::Record { base, mode }
 }
 
 pub struct SmalltalkHooks {
@@ -225,6 +358,7 @@ impl SmalltalkHooks {
             scripts: RwLock::new(BTreeMap::new()),
             errors: RwLock::new(BTreeMap::new()),
             dir: RwLock::new(dir.clone()),
+            fields: RwLock::new(BTreeMap::new()),
         });
         inner.reload()?;
         let watcher_inner = inner.clone();
@@ -263,6 +397,13 @@ impl SmalltalkHooks {
         Ok(self.inner.errors.read().unwrap().len())
     }
 
+    /// Legt die Felder je Set fest und laedt die Skripte neu. Jedes Feld bekommt die
+    /// Methoden `feld` und `feld:`, sofern das Skript sie nicht selbst definiert.
+    pub fn set_fields(&self, fields: BTreeMap<String, Vec<String>>) -> anyhow::Result<()> {
+        *self.inner.fields.write().unwrap() = fields;
+        self.inner.reload()
+    }
+
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
             "sets": self.inner.scripts.read().unwrap().keys().collect::<Vec<_>>(),
@@ -299,8 +440,11 @@ impl SmalltalkHooks {
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
         self.before_operation(set, op, payload, None, None)
+            .map(|_| ())
     }
 
+    /// Liefert die Aenderungen am Datensatz, die nicht ueber den Payload laufen koennen:
+    /// Beim Aktivieren und Vorbereiten eines Entwurfs enthaelt der nur den Schluessel.
     pub fn before_operation(
         &self,
         set: &str,
@@ -308,16 +452,33 @@ impl SmalltalkHooks {
         payload: &mut serde_json::Value,
         key: Option<serde_json::Value>,
         current: Option<&serde_json::Value>,
-    ) -> Result<(), SmalltalkError> {
+    ) -> Result<Option<serde_json::Value>, SmalltalkError> {
         if !self.inner.scripts.read().unwrap().contains_key(set) {
-            return Ok(());
+            return Ok(None);
         }
         let mut context = ContextBuilder::new(set, op, "write");
         context.payload(payload);
         context.key(key.as_ref());
         context.current(current);
-        let result = self.call(set, &format!("before{}:", pascal(op)), &context)?;
-        take_payload(result, payload)
+        let receiver = before_receiver(op, key.as_ref());
+        let method = format!("before{}:", pascal(op));
+        let result = self.call(set, &method, &context, &receiver)?;
+        let patch = match receiver {
+            Receiver::Record { mode: "patch", .. } => {
+                let patch = context_object_value(result.clone(), "patch").ok_or_else(|| {
+                    SmalltalkError::Script(format!(
+                        "{set}.{method} der Datensatz enthaelt einen nicht speicherbaren Wert"
+                    ))
+                })?;
+                patch
+                    .as_object()
+                    .is_some_and(|v| !v.is_empty())
+                    .then_some(patch)
+            }
+            _ => None,
+        };
+        take_payload(result, payload)?;
+        Ok(patch)
     }
 
     pub fn after(
@@ -331,7 +492,11 @@ impl SmalltalkHooks {
         }
         let mut context = ContextBuilder::new(set, op, "write");
         context.payload(payload);
-        let result = self.call(set, &format!("after{}:", pascal(op)), &context)?;
+        let receiver = Receiver::Record {
+            base: "nil",
+            mode: "payload",
+        };
+        let result = self.call(set, &format!("after{}:", pascal(op)), &context, &receiver)?;
         take_payload(result, payload)
     }
 
@@ -348,7 +513,7 @@ impl SmalltalkHooks {
             ContextBuilder::new(set, "read", if key.is_some() { "entity" } else { "list" });
         context.key(key.as_ref());
         context.query(query);
-        let result = self.call(set, "beforeRead:", &context)?;
+        let result = self.call(set, "beforeRead:", &context, &Receiver::Class)?;
         take_query(result, query)
     }
 
@@ -367,7 +532,18 @@ impl SmalltalkHooks {
         context.key(key.as_ref());
         context.property(property);
         context.payload(payload);
-        let result = self.call(set, "afterRead:", &context)?;
+        let receiver = match kind {
+            "list" => Receiver::EachRecord,
+            "property" => Receiver::Record {
+                base: "ctx key",
+                mode: "property",
+            },
+            _ => Receiver::Record {
+                base: "nil",
+                mode: "payload",
+            },
+        };
+        let result = self.call(set, "afterRead:", &context, &receiver)?;
         take_payload(result, payload)
     }
 
@@ -382,7 +558,11 @@ impl SmalltalkHooks {
         }
         let mut context = ContextBuilder::new(set, "action", "entity");
         context.record(&record);
-        let result = self.call(set, &format!("action_{name}:"), &context)?;
+        let receiver = Receiver::Record {
+            base: "ctx record",
+            mode: "patch",
+        };
+        let result = self.call(set, &format!("action_{name}:"), &context, &receiver)?;
         match context_object_value(result, "patch") {
             Some(patch)
                 if patch.is_object() && !patch.as_object().is_some_and(|v| v.is_empty()) =>
@@ -390,7 +570,7 @@ impl SmalltalkHooks {
                 Ok(patch)
             }
             _ => Err(SmalltalkError::Script(format!(
-                "{set}.action_{name}: ctx.patch muss ein nichtleeres Objekt sein"
+                "{set}.action_{name}: Die Aktion hat kein Feld geaendert (self oder ctx patch)"
             ))),
         }
     }
@@ -400,6 +580,7 @@ impl SmalltalkHooks {
         set: &str,
         method: &str,
         context: &ContextBuilder,
+        receiver: &Receiver,
     ) -> Result<Value, SmalltalkError> {
         let class = set;
         let (declarations, statements) = context.build();
@@ -409,9 +590,14 @@ impl SmalltalkHooks {
         );
         source.push_str("payload := nil. ");
         source.push_str(&statements);
-        source.push_str(&format!(
-            " ctx payload: payload. ^({class} basicNew) {method} ctx"
-        ));
+        source.push_str(" ctx payload: payload. ctx patch: nil. ");
+        source.push_str(&match receiver {
+            Receiver::Record { base, mode } => format!(
+                "^PjlEntity pjlResult: (({class} pjlFor: ctx base: {base} mode: '{mode}') {method} ctx) or: ctx"
+            ),
+            Receiver::Class => format!("^PjlEntity pjlResult: ({class} {method} ctx) or: ctx"),
+            Receiver::EachRecord => format!("^{class} pjlReadList: ctx"),
+        });
         let _source = LogSource::enter(set, method);
         self.inner
             .interpreter
@@ -718,6 +904,55 @@ fn smalltalk_value_to_json(value: &Value) -> Result<serde_json::Value, Smalltalk
     }
 }
 
+/// Ergaenzt `feld` und `feld:` in der Klasse des Sets. Vorhandene Methoden bleiben, auch
+/// geerbte: Ein Feld `class` oder `size` ist nur ueber `at:` erreichbar.
+fn define_accessors(interpreter: &Interpreter, set: &str, fields: &[String]) -> Result<(), String> {
+    let class = |name: &str| {
+        interpreter
+            .eval(&format!("^{name}"))
+            .map_err(|e| e.to_string())
+    };
+    let entity = class(set)?;
+    let root = class("PjlEntity")?;
+    if !matches!(entity, Value::Class(_)) {
+        return Err(format!("Klasse {set} fehlt"));
+    }
+    if Execution::lookup_method(entity.clone(), "pjlContext:base:mode:").is_err() {
+        return Err(format!("{set} muss von PjlEntity erben"));
+    }
+    let mut source = String::new();
+    for field in fields.iter().filter(|field| is_identifier(field)) {
+        let setter = format!("{field}:");
+        for (selector, method) in [
+            (field, format!("{field} [ ^self at: '{field}' ]\n")),
+            (
+                &setter,
+                format!("{setter} value [ ^self at: '{field}' put: value ]\n"),
+            ),
+        ] {
+            if Execution::lookup_method(root.clone(), selector).is_ok() {
+                warn!(
+                    "{set}: Feld '{field}' ist nur ueber at: erreichbar, {selector} ist eine Methode von Object"
+                );
+            } else if Execution::lookup_method(entity.clone(), selector).is_err() {
+                source.push_str(&method);
+            }
+        }
+    }
+    if source.is_empty() {
+        return Ok(());
+    }
+    interpreter
+        .load_source(&format!("{set} extend [\n{source}]\n"))
+        .map_err(|e| e.to_string())
+}
+
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 impl Inner {
     fn reload(&self) -> anyhow::Result<()> {
         let dir = self.dir.read().unwrap().clone();
@@ -748,6 +983,15 @@ impl Inner {
         for (set, source) in &sources {
             if let Err(error) = interpreter.load_source(source) {
                 errors.insert(format!("{set}.st"), error.to_string());
+            }
+        }
+        if errors.is_empty() {
+            for (set, fields) in self.fields.read().unwrap().iter() {
+                if sources.contains_key(set) {
+                    if let Err(error) = define_accessors(&interpreter, set, fields) {
+                        errors.insert(format!("{set}.st"), error);
+                    }
+                }
             }
         }
         if errors.is_empty() {
@@ -892,8 +1136,8 @@ PjlEntity subclass: LogSet [
             .map(|_| {
                 std::thread::spawn(|| {
                     let root = resource_root().unwrap();
-                    let source = fs::read_to_string(root.join("smalltalk/kernel/ArrayColl.st"))
-                        .unwrap();
+                    let source =
+                        fs::read_to_string(root.join("smalltalk/kernel/ArrayColl.st")).unwrap();
                     assert!(source.contains("SequenceableCollection subclass: ArrayedCollection"));
                     build_interpreter().unwrap();
                 })
@@ -1000,5 +1244,162 @@ PjlEntity subclass: AccountSet [
                 Some(&current),
             )
             .unwrap();
+    }
+
+    const SELF_SCRIPT: &str = r#"
+PjlEntity subclass: OfferSet [
+    region [ ^'Region ', (self at: 'region') ]
+    beforeCreate: ctx [ self title = nil ifTrue: [self title: 'Neu'] ]
+    beforePatch: ctx [
+        (self hasChanged: 'city') ifTrue: [self at: 'region' put: self city, '/', self title]
+    ]
+    beforeDraftActivate: ctx [
+        self city = 'Köln' ifTrue: [self error: 'Köln geht nicht'].
+        self title = 'fertig' ifFalse: [self title: self title, '!']
+    ]
+    beforeDelete: ctx [ self error: 'Gesperrt: ', self title ]
+    beforeDraftEdit: ctx [ self title: 'x' ]
+    afterRead: ctx [ self city: '***' ]
+    OfferSet class >> beforeRead: ctx [ ctx query at: 'top' put: 5 ]
+    action_close: ctx [ self title: self title, ' zu' ]
+    action_nothing: ctx [ ]
+]
+"#;
+
+    fn self_hooks(script: &str) -> (tempfile::TempDir, SmalltalkHooks) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("OfferSet.st"), script).unwrap();
+        let hooks = SmalltalkHooks::load(dir.path()).unwrap();
+        let fields = ["ID", "title", "city", "region", "size"].map(String::from);
+        hooks
+            .set_fields(BTreeMap::from([("OfferSet".to_string(), fields.to_vec())]))
+            .unwrap();
+        assert_eq!(hooks.status()["errors"], serde_json::json!({}));
+        (dir, hooks)
+    }
+
+    #[test]
+    fn self_is_the_record() {
+        let (_dir, hooks) = self_hooks(SELF_SCRIPT);
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+
+        let mut payload = json("{}");
+        hooks.before("OfferSet", "create", &mut payload).unwrap();
+        assert_eq!(payload, json(r#"{"title":"Neu"}"#));
+
+        // Patch: neue Werte vor gespeicherten, und zwar aus der adressierten Variante.
+        let current = json(
+            r#"{"active":{"title":"aktiv","city":"A"},"draft":{"title":"Entwurf","city":"B"}}"#,
+        );
+        let draft_key = json(r#"{"ID":"1","IsActiveEntity":false}"#);
+        let mut payload = json(r#"{"city":"Ulm"}"#);
+        let run = |op: &str, key: &serde_json::Value, payload: &mut serde_json::Value| {
+            hooks.before_operation("OfferSet", op, payload, Some(key.clone()), Some(&current))
+        };
+        assert_eq!(run("patch", &draft_key, &mut payload).unwrap(), None);
+        assert_eq!(payload, json(r#"{"city":"Ulm","region":"Ulm/Entwurf"}"#));
+
+        // Aktivieren: Aenderungen kommen getrennt vom Schluessel-Payload zurueck.
+        let mut payload = draft_key.clone();
+        let patch = run("draft_activate", &draft_key, &mut payload).unwrap();
+        assert_eq!(patch, Some(json(r#"{"title":"Entwurf!"}"#)));
+        assert_eq!(payload, draft_key);
+
+        let active_key = json(r#"{"ID":"1","IsActiveEntity":true}"#);
+        let error = run("delete", &active_key, &mut active_key.clone()).unwrap_err();
+        assert!(error.to_string().contains("Gesperrt: aktiv"), "{error}");
+        let error = run("draft_edit", &active_key, &mut active_key.clone()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("kann hier nicht geaendert werden: title"),
+            "{error}"
+        );
+
+        let patch = hooks
+            .action("OfferSet", "close", json(r#"{"title":"A"}"#))
+            .unwrap();
+        assert_eq!(patch, json(r#"{"title":"A zu"}"#));
+        let error = hooks.action("OfferSet", "nothing", json("{}")).unwrap_err();
+        assert!(error.to_string().contains("kein Feld geaendert"), "{error}");
+    }
+
+    #[test]
+    fn self_is_each_record_when_reading() {
+        let (_dir, hooks) = self_hooks(SELF_SCRIPT);
+        let mut query = serde_json::json!({"top": 1});
+        hooks.before_read("OfferSet", None, &mut query).unwrap();
+        assert_eq!(query["top"], 5);
+
+        let mut list = serde_json::json!([{"ID": "1", "city": "A"}, {"ID": "2", "city": "B"}]);
+        hooks
+            .after_read("OfferSet", "list", None, None, &mut list)
+            .unwrap();
+        assert_eq!(
+            list,
+            serde_json::json!([{"ID": "1", "city": "***"}, {"ID": "2", "city": "***"}])
+        );
+        let mut empty = serde_json::json!([]);
+        hooks
+            .after_read("OfferSet", "list", None, None, &mut empty)
+            .unwrap();
+        assert_eq!(empty, serde_json::json!([]));
+
+        // Einzelne Property: Nur die gelesene wird ersetzt.
+        let key = serde_json::json!({"ID": "1", "IsActiveEntity": true});
+        for (property, expected) in [("city", "***"), ("title", "B")] {
+            let mut value = serde_json::json!("B");
+            hooks
+                .after_read(
+                    "OfferSet",
+                    "property",
+                    Some(key.clone()),
+                    Some(property),
+                    &mut value,
+                )
+                .unwrap();
+            assert_eq!(value, expected);
+        }
+    }
+
+    #[test]
+    fn list_hook_can_remove_records_and_old_before_read_still_works() {
+        let (_dir, hooks) = self_hooks(
+            r#"
+PjlEntity subclass: OfferSet [
+    OfferSet class >> afterReadList: ctx [
+        ctx payload: (ctx payload select: [:satz | (satz at: 'city') = 'A'])
+    ]
+    beforeRead: ctx [ ctx query at: 'top' put: 7. ^ctx ]
+]
+"#,
+        );
+        let mut list = serde_json::json!([{"city": "A"}, {"city": "B"}]);
+        hooks
+            .after_read("OfferSet", "list", None, None, &mut list)
+            .unwrap();
+        assert_eq!(list, serde_json::json!([{"city": "A"}]));
+        let mut query = serde_json::json!({});
+        hooks.before_read("OfferSet", None, &mut query).unwrap();
+        assert_eq!(query["top"], 7);
+    }
+
+    #[test]
+    fn accessors_respect_script_and_object_methods() {
+        let (_dir, hooks) = self_hooks(
+            r#"
+PjlEntity subclass: OfferSet [
+    region [ ^'eigene' ]
+    beforeCreate: ctx [
+        self title: self region.
+        self city: (self at: 'size')
+    ]
+]
+"#,
+        );
+        let mut payload = serde_json::json!({"region": "Nord", "size": 3});
+        hooks.before("OfferSet", "create", &mut payload).unwrap();
+        assert_eq!(payload["title"], "eigene");
+        assert_eq!(payload["city"], 3);
     }
 }

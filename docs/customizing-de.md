@@ -383,8 +383,7 @@ Ein vorhandener Entwurf verhindert die Aktion, damit er die Änderung nicht
 bei seiner Aktivierung überschreibt.
 
 In Smalltalk (`<Entity>Set.st`) heißt die Methode entsprechend `action_starten:`
-und setzt den Patch mit `ctx patch: (PjlJsonObject basicNew). ctx patch initialize.
-ctx patch at: 'status' put: 'in_progress'.` Rhai- und Smalltalk-Skripte können in
+und ändert den Datensatz über `self`, z. B. `self at: 'status' put: 'in_progress'`. Rhai- und Smalltalk-Skripte können in
 einem Projekt gemischt werden: Die Aktionen eines Sets implementiert das Skript
 dieses Sets, egal in welcher Sprache.
 

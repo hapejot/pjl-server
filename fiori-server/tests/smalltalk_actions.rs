@@ -290,3 +290,67 @@ fn rhai_and_smalltalk_actions_coexist() {
         .to_string();
     assert!(error.contains("TaskSet: Aktion 'start'"), "{error}");
 }
+
+#[tokio::test]
+async fn smalltalk_self_changes_reach_the_store() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("OrderSet.st"),
+        r#"
+PjlEntity subclass: OrderSet [
+    beforeCreate: ctx [ self status = nil ifTrue: [self status: 'planned'] ]
+    beforeDraftActivate: ctx [
+        self name = nil ifTrue: [self error: 'Name fehlt'].
+        self name: self name, ' (', self status, ')'
+    ]
+    action_start: ctx [ self status: 'started' ]
+    action_bad: ctx [ self at: 'ID' put: 'other' ]
+]
+"#,
+    )
+    .unwrap();
+    let ddic = dictionary();
+    let extension = SmalltalkExtension::new(SmalltalkHooks::load(dir.path()).unwrap())
+        .with_actions(&ddic)
+        .unwrap();
+    let mut active = ddic.clone();
+    active.activate();
+    let schema = spec_schema::schema_from_ddic(&active).unwrap();
+    let mut store: Arc<dyn DraftDataStore> = Arc::new(
+        RelationalStore::open_in_memory(Arc::new(StaticSchema::new(schema)))
+            .await
+            .unwrap(),
+    );
+    for hook in extension.hooks() {
+        store = fiori_server::hook::Extender::new(store, hook).unwrap();
+    }
+
+    let unnamed = store.create_entity("OrderSet", &json!({})).await.unwrap();
+    let error = store
+        .draft_activate("OrderSet", &unnamed.key())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Name fehlt"), "{error}");
+
+    let key = store
+        .create_entity("OrderSet", &json!({"name": "A"}))
+        .await
+        .unwrap()
+        .key();
+    let result = store.draft_activate("OrderSet", &key).await.unwrap();
+    assert_eq!(result["name"], "A (planned)");
+    let state = AppState::new(
+        store.clone(),
+        Arc::new(ServerConfig::defaults(ServerMode::Runtime)),
+        ddic,
+    )
+    .with_extensions(vec![Arc::new(extension)]);
+    let uri = format!("/OrderSet(ID={},IsActiveEntity=true)", key.id);
+    let (status, body) = request(&state, Method::POST, &format!("{uri}/Service.start")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = request(&state, Method::GET, &uri).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let stored: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(stored["name"], "A (planned)");
+    assert_eq!(stored["status"], "started");
+}

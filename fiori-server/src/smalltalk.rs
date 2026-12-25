@@ -1,5 +1,6 @@
 //! Smalltalk-Klassen als Alternative zu Rhai-Skript-Hooks.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use data_store::{DataRecord, EntityKey, StoreError};
@@ -81,7 +82,7 @@ impl Hook for SmalltalkHook {
 
     async fn before_with_current(
         &self,
-        _store: &Extender,
+        store: &Extender,
         set_name: &str,
         op: Operation,
         key: Option<&EntityKey>,
@@ -92,7 +93,8 @@ impl Hook for SmalltalkHook {
             "active": current.active.as_ref().map(record_to_value).transpose()?,
             "draft": current.draft.as_ref().map(record_to_value).transpose()?,
         });
-        self.0
+        let patch = self
+            .0
             .before_operation(
                 set_name,
                 op_name(op),
@@ -100,7 +102,14 @@ impl Hook for SmalltalkHook {
                 key.map(key_value),
                 Some(&current),
             )
-            .map_err(script_err)
+            .map_err(script_err)?;
+        // Der Payload enthaelt hier nur den Schluessel. Aenderungen am Datensatz muessen
+        // deshalb im Entwurf stehen, bevor der Store ihn aktiviert.
+        if let (Some(patch), Some(key)) = (patch, key) {
+            let draft = EntityKey::new(key.id.clone(), false);
+            store.raw().patch_entity(set_name, &draft, &patch).await?;
+        }
+        Ok(())
     }
 
     async fn after(
@@ -186,6 +195,24 @@ impl Hook for SmalltalkHook {
     }
 }
 
+/// Spaltennamen je Set; Beziehungen erscheinen im Datensatz als `<name>_ID`.
+fn field_names(ddic: &spec::data_dictionary::DataDictionary) -> BTreeMap<String, Vec<String>> {
+    ddic.entities()
+        .iter()
+        .map(|entity| {
+            let mut names = BTreeSet::from(["ID".to_string(), "IsActiveEntity".to_string()]);
+            names.extend(entity.fields().filter_map(|field| match field {
+                spec::FieldSpec::Lookup {
+                    collection: true, ..
+                } => None,
+                spec::FieldSpec::Lookup { .. } => Some(field.with_id_suffix()),
+                _ => Some(field.name().to_string()),
+            }));
+            (entity.setname(), names.into_iter().collect())
+        })
+        .collect()
+}
+
 pub struct SmalltalkExtension {
     hooks: Arc<SmalltalkHooks>,
     actions: Vec<BoundAction>,
@@ -203,6 +230,7 @@ impl SmalltalkExtension {
         mut self,
         ddic: &spec::data_dictionary::DataDictionary,
     ) -> anyhow::Result<Self> {
+        self.hooks.set_fields(field_names(ddic))?;
         for entity in ddic.entities() {
             let mut names = std::collections::HashSet::new();
             for action in entity.actions() {

@@ -42,8 +42,9 @@ Alle Beispiele verwenden die Entität `Offer` (Angebot) mit diesen Feldern:
 ### Datei und Klasse
 
 Ein Skript liegt unter `<MODEL_ROOT>/scripts/<Entität>Set.st`. Die Klasse heißt wie die Datei, für
-`Offer` also `OfferSet`. Der Server ruft je Ereignis eine Methode auf. Jede dieser Methoden bekommt
-den Kontext `ctx` und muss ihn mit `^ctx` zurückgeben.
+`Offer` also `OfferSet`. Der Server ruft je Ereignis eine Methode auf. `self` ist dabei der
+betroffene Datensatz, `ctx` enthält die Einzelheiten der Operation. `^ctx` am Ende ist erlaubt, aber
+nicht nötig.
 
 ### Welches Ereignis wofür?
 
@@ -56,6 +57,64 @@ den Kontext `ctx` und muss ihn mit `^ctx` zurückgeben.
 
 Beim Bearbeiten in der Oberfläche wird jede Feldänderung sofort als Patch in den Entwurf geschrieben.
 Erst das Sichern aktiviert den Entwurf.
+
+### `self` ist der Datensatz
+
+```smalltalk
+PjlEntity subclass: OfferSet [
+
+    beforeCreate: ctx [
+        self region = nil ifTrue: [self region: 'Nord']
+    ]
+
+    beforePatch: ctx [
+        (self hasChanged: 'customer')
+            ifTrue: [self title: 'Angebot für ', self customer]
+    ]
+
+    beforeDraftActivate: ctx [
+        self customer = nil ifTrue: [self error: 'Bitte einen Kunden angeben']
+    ]
+]
+```
+
+| Ausdruck | Bedeutung |
+|---|---|
+| `self city` oder `self at: 'city'` | Wert lesen |
+| `self city: 'Ulm'` oder `self at: 'city' put: 'Ulm'` | Wert ändern, wird mit gespeichert |
+| `self hasChanged: 'city'` | Wird das Feld in dieser Operation geändert? |
+
+Die Methoden `city` und `city:` erzeugt der Server für jedes Feld der `ddic.json`. Eine Beziehung
+`customer` heißt wie im Datensatz `customer_ID`. Definiert das Skript selbst eine Methode mit dem
+Namen eines Feldes, gilt die eigene. Heißt ein Feld wie eine Methode, die jedes Objekt hat, etwa
+`size` oder `class`, ist es nur über `at:` erreichbar; der Server schreibt dazu beim Laden eine
+Warnung in das Log.
+
+| Ereignis | `self` ist | Änderungen an `self` |
+|---|---|---|
+| `beforeCreate:` | der neue Satz | werden gespeichert |
+| `beforePatch:` | der gespeicherte Satz mit den neuen Werten darüber | werden gespeichert |
+| `beforeDraftActivate:`, `beforeDraftPrepare:` | der Entwurf | werden vorher in den Entwurf geschrieben |
+| `beforeDraftEdit:` | der aktive Satz | Fehler |
+| `beforeDelete:` | der zu löschende Satz | Fehler |
+| `action_<name>:` | der aktive Satz | werden gespeichert |
+| `afterCreate:`, `afterPatch:` | der gespeicherte Satz | nicht gespeichert, höchstens in der Antwort sichtbar |
+| `afterDelete:` | nur `ID` und `IsActiveEntity` | wirkungslos |
+| `afterRead:` | der gelesene Satz, bei Listen ein Aufruf je Satz | ändern nur die Ausgabe |
+
+Drei Besonderheiten:
+
+* **`beforeRead:`** läuft, bevor es einen Satz gibt. Die Methode gehört deshalb auf die Klassenseite:
+  `OfferSet class >> beforeRead: ctx [ ... ]`. Dort ist `self` die Klasse.
+* **Ganze Listen:** `OfferSet class >> afterReadList: ctx [ ... ]` bekommt alle Sätze auf einmal in
+  `ctx payload` und darf Sätze entfernen. Danach folgt `afterRead:` für jeden verbliebenen Satz.
+* **Einzelne Eigenschaft:** Liest ein Client nur ein Feld (`ctx kind = 'property'`), kennt `self` in
+  `afterRead:` nur dieses Feld und den Schlüssel.
+
+Felder mit fester Werteliste setzt eine Aktion über den Code:
+`self at: 'status' put: 'in_progress'`.
+
+Die Beispiele ab Abschnitt 2 arbeiten noch direkt mit `ctx`. Diese Schreibweise bleibt gültig.
 
 ### Was steht im Kontext?
 
@@ -72,7 +131,7 @@ Der Inhalt von `ctx payload` hängt vom Ereignis ab:
 * **`beforeCreate:`** enthält die mitgegebenen Felder. Die Oberfläche legt oft einen leeren Entwurf an.
 * **`beforePatch:`** enthält **nur die geänderten Felder**. Alle anderen stehen in `ctx current`.
 * **`beforeDraftActivate:`** enthält **nur den Schlüssel**. Der Satz steht in `ctx current at: 'draft'`.
-  Feldänderungen am Payload werden hier nicht gespeichert.
+  Feldänderungen am Payload werden hier nicht gespeichert, Änderungen an `self` dagegen schon.
 
 Felder liest man mit `at:` und schreibt sie mit `at:put:`. Fehlt ein Feld, liefert `at:` den Wert `nil`.
 
@@ -466,8 +525,8 @@ nach einem Neustart des Servers.
 
 ### Zu beachten
 
-* **Nicht in `beforeDraftActivate:` ergänzen.** Der Payload enthält dort nur den Schlüssel, die
-  Ergänzung ginge verloren.
+* **In `beforeDraftActivate:` nur über `self` ergänzen.** Der Payload enthält dort nur den Schlüssel,
+  eine Ergänzung über `ctx payload` ginge verloren.
 * **Nicht nur den Payload lesen.** Wird allein der Preis geändert, fehlt die Menge im Payload.
   `wert:in:` holt sie aus dem gespeicherten Satz.
 * **Division ganzer Zahlen schneidet ab:** `7 / 2` ergibt `3`. Mit `7 * 1.0 / 2` erhält man `3.5`.
@@ -600,5 +659,6 @@ die Anfrage dauerhaft.
 | Nach dem Start läuft kein Smalltalk-Skript | Eine fehlerhafte Datei verhindert beim Start das Laden **aller** Smalltalk-Skripte. |
 | Methode wird nie aufgerufen | Dateiname, Klassenname oder Methodenname weicht ab. Auf den Doppelpunkt achten: `beforePatch:`. |
 | `... does not understand #...` | Methode gibt es in dieser Umgebung nicht, oder der Empfänger ist `nil`. |
-| `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | `^ctx` am Ende der Ereignismethode fehlt, oder im Payload steht ein nicht speicherbarer Wert. |
+| `Smalltalk-Hook muss ein PjlContext-Objekt zurueckgeben` | Im Payload steht ein nicht speicherbarer Wert, z. B. eine `OrderedCollection`. |
+| `Hier gibt es keinen Datensatz` | `beforeRead:` steht nicht auf der Klassenseite und greift auf `self` zu. |
 | Ergänzter Wert erscheint erst nach dem Neuladen | `side_effects` am Quellfeld fehlt (Abschnitt 5). |

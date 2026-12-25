@@ -232,6 +232,64 @@ async fn unknown_sites_are_created_and_can_be_analysed_later() {
     );
 }
 
+/// Wie die Oberflaeche: leerer Entwurf, dann eine Aenderung je Feld.
+#[tokio::test]
+async fn the_draft_shows_the_result_while_typing() {
+    let app = app().await;
+    let draft = app.send("POST", "LinkSet", json!({})).await.unwrap();
+    let id = draft["ID"].as_str().unwrap().to_owned();
+    let path = format!("LinkSet(ID={id},IsActiveEntity=false)");
+    let seen = |link: &Value| {
+        ["url", "name", "kind", "preview"].map(|f| link[f].as_str().unwrap_or("-").to_owned())
+    };
+    let state = async || seen(&app.send("GET", &path, json!({})).await.unwrap());
+    let patch = async |data: Value| app.send("PATCH", &path, data).await;
+
+    let error = patch(json!({"url": "kein link"})).await.unwrap_err();
+    assert!(error.contains("Bitte im Feld Adresse"), "{error}");
+    assert_eq!(state().await, ["-", "-", "-", "-"]);
+
+    // Adresse im Titel
+    let note = "https://userapps.support.sap.com/sap/support/notes/2854969";
+    patch(json!({"name": note})).await.unwrap();
+    let expected = [note, "SAP-Hinweis 2854969", "SAP-Hinweis", "note = 2854969"];
+    assert_eq!(state().await, expected);
+
+    let ticket = "https://ticket.example.com/issues/7?tab=x";
+    patch(json!({"url": ticket})).await.unwrap();
+    let expected = [ticket, "Ticket 7", "Ticket", "ticket = 7, tab = x"];
+    assert_eq!(state().await, expected);
+    let link = app.send("GET", &path, json!({})).await.unwrap();
+    assert_eq!(app.site(&link).await, "ticket.example.com");
+
+    // Eigener Titel bleibt, ein geleerter wird neu ermittelt.
+    patch(json!({"name": "Meiner"})).await.unwrap();
+    let other = "https://docs.example.org/a?lang=de";
+    patch(json!({"url": other})).await.unwrap();
+    let expected = [
+        other,
+        "Meiner",
+        "-",
+        "neue Site docs.example.org, lang = de",
+    ];
+    assert_eq!(state().await, expected);
+    patch(json!({"name": ""})).await.unwrap();
+    assert_eq!(state().await[1], "docs.example.org");
+    assert_eq!(app.rows("SiteSet").await.len(), 3);
+    assert_eq!(app.parameters(&link).await, Vec::<String>::new());
+
+    patch(json!({"url": ""})).await.unwrap();
+    assert_eq!(state().await, ["", "-", "-", "-"]);
+    let error = app.activate(&id).await.unwrap_err();
+    assert!(error.contains("Bitte im Feld Adresse"), "{error}");
+
+    patch(json!({"url": other})).await.unwrap();
+    let link = app.activate(&id).await.unwrap();
+    assert_eq!(link["preview"], "lang = de");
+    assert_eq!(app.site(&link).await, "docs.example.org");
+    assert_eq!(app.parameters(&link).await, ["lang=de (Abfrage)"]);
+}
+
 #[tokio::test]
 async fn an_address_entered_as_title_is_accepted() {
     let app = app().await;

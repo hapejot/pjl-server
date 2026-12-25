@@ -44,13 +44,16 @@
       "type_name": "Link",
       "type_name_plural": "Links",
       "fields": [
-        {"Atom": {"name": "name", "label": "Link", "edm_type": "Edm.String", "max_length": 500}},
-        {"Atom": {"name": "url", "label": "Adresse", "edm_type": "Edm.String", "max_length": 2000, "link": true}},
-        {"Atom": {"name": "kind", "label": "Art", "edm_type": "Edm.String", "max_length": 100}}
+        {"Atom": {"name": "name", "label": "Link", "edm_type": "Edm.String", "max_length": 500,
+                  "side_effects": ["url", "name", "site_ID", "kind", "preview"]}},
+        {"Atom": {"name": "url", "label": "Adresse", "edm_type": "Edm.String", "max_length": 2000, "link": true,
+                  "side_effects": ["url", "name", "site_ID", "kind", "preview"]}},
+        {"Atom": {"name": "kind", "label": "Art", "edm_type": "Edm.String", "max_length": 100}},
+        {"Atom": {"name": "preview", "label": "Erkannt", "edm_type": "Edm.String", "max_length": 4000}}
       ],
       "list_views": [{"name": "default", "columns": [{"field": "name"}, {"field": "site"}, {"field": "kind"}, {"field": "url"}]}],
       "selection_fields": ["kind"],
-      "facets": [{"facet": "General", "title": "Link", "fields": ["url", "name", "site", "kind"]}]
+      "facets": [{"facet": "General", "title": "Link", "fields": ["url", "name", "site", "kind", "preview"]}]
     },
     {
       "name": "LinkParameter",

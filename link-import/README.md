@@ -20,8 +20,10 @@ Prozess abgebrochen, gehen alle Eingaben seit dem Start verloren.
 
 ## Verwenden
 
-1. In der App **Links** einen Link anlegen, nur die Adresse eintragen und speichern.
-2. Titel, Site, Art und Parameter werden ergänzt.
+1. In der App **Links** einen Link anlegen und nur die Adresse eintragen.
+2. Beim Verlassen des Feldes prüft der Server die Adresse. Titel, Site, Art und **Erkannt** (die
+   Parameter als Vorschau) erscheinen sofort, eine ungültige Adresse wird gemeldet.
+3. Beim Speichern entstehen die Einträge in der Tabelle **Parameter**.
 
 | Adresse | Art | Parameter |
 |---|---|---|
@@ -29,7 +31,7 @@ Prozess abgebrochen, gehen alle Eingaben seit dem Start verloren.
 | `https://userapps.support.sap.com/sap/support/notes/2854969` | SAP-Hinweis | `note` |
 | `https://community.sap.com/t5/abap-blog-posts/my-abap-escaped-the-server-or-everything-gets-better-with-go/ba-p/14507670` | Blogbeitrag | `board`, `slug`, `message` |
 
-Ist der Host unbekannt, entsteht eine neue Site ohne Muster. Gespeichert werden dann nur die
+Ist der Host unbekannt, entsteht beim Speichern eine neue Site ohne Muster. Gespeichert werden dann nur die
 Parameter hinter dem `?`.
 
 ## Eine Site einrichten
@@ -50,7 +52,7 @@ Anzahl der Teile muss übereinstimmen. Passen mehrere Muster, gilt das mit den m
 ## Zu beachten
 
 * Einen selbst vergebenen Titel behält der Link auch, wenn sich die Adresse ändert.
-* Site, Art und Parameter werden bei jedem Speichern neu ermittelt; eigene Eingaben gehen verloren.
+* Site, Art, **Erkannt** und Parameter werden bei jedem Speichern neu ermittelt; eigene Eingaben gehen verloren.
 * Alle Parameter werden gespeichert, auch vertrauliche wie `token`. Solche Adressen nicht importieren.
 * **Links neu auswerten** ist für einige hundert Links je Site gedacht. Mit 600 Links lief die Aktion
   durch, bei 990 brach sie am Anweisungslimit für Skripte ab. Bereits ausgewertete Links bleiben dann
@@ -63,7 +65,7 @@ Anzahl der Teile muss übereinstimmen. Passen mehrere Muster, gilt das mit den m
 |---|---|
 | `ddic.json` | Entitäten `Site`, `SitePattern`, `Link`, `LinkParameter`, Apps und Startdaten |
 | `i18n.properties` | Beschriftung **Titel** für das Namensfeld des Links |
-| `scripts/Link.st` | Site zuordnen, Titel und Parameter ermitteln |
+| `scripts/Link.st` | Adresse prüfen, Site zuordnen, Titel und Parameter ermitteln |
 | `scripts/SitePattern.st` | Muster mit einem Pfad vergleichen, Titelvorlage füllen |
 | `scripts/Site.st` | Aktion **Links neu auswerten** |
 

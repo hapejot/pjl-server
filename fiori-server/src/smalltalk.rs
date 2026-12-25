@@ -14,6 +14,16 @@ use crate::extension::{
 };
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
 
+/// Skripte laufen synchron. Der Server-Thread gibt seine uebrigen Aufgaben vorher ab, damit
+/// ein langsames Skript keine anderen Anfragen aufhaelt.
+fn run_script<T>(script: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|handle| handle.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(script),
+        _ => script(),
+    }
+}
+
 fn op_name(op: Operation) -> &'static str {
     match op {
         Operation::Create => "create",
@@ -77,8 +87,7 @@ impl Hook for SmalltalkHook {
         op: Operation,
         value: &mut Value,
     ) -> Result<(), HookError> {
-        self.0
-            .before(script_entity(set_name), op_name(op), value)
+        run_script(|| self.0.before(script_entity(set_name), op_name(op), value))
             .map_err(script_err)
     }
 
@@ -95,16 +104,16 @@ impl Hook for SmalltalkHook {
             "active": current.active.as_ref().map(record_to_value).transpose()?,
             "draft": current.draft.as_ref().map(record_to_value).transpose()?,
         });
-        let patch = self
-            .0
-            .before_operation(
+        let patch = run_script(|| {
+            self.0.before_operation(
                 script_entity(set_name),
                 op_name(op),
                 value,
                 key.map(key_value),
                 Some(&current),
             )
-            .map_err(script_err)?;
+        })
+        .map_err(script_err)?;
         // Der Payload enthaelt hier nur den Schluessel. Aenderungen am Datensatz muessen
         // deshalb im Entwurf stehen, bevor der Store ihn aktiviert.
         if let (Some(patch), Some(key)) = (patch, key) {
@@ -123,13 +132,17 @@ impl Hook for SmalltalkHook {
     ) -> Result<(), HookError> {
         let mut payload = record_to_value(value)?;
         if op == Operation::Read {
-            self.0
-                .after_read(script_entity(set_name), "entity", None, None, &mut payload)
-                .map_err(script_err)?;
+            run_script(|| {
+                self.0
+                    .after_read(script_entity(set_name), "entity", None, None, &mut payload)
+            })
+            .map_err(script_err)?;
         } else {
-            self.0
-                .after(script_entity(set_name), op_name(op), &mut payload)
-                .map_err(script_err)?;
+            run_script(|| {
+                self.0
+                    .after(script_entity(set_name), op_name(op), &mut payload)
+            })
+            .map_err(script_err)?;
         }
         *value = record_from_value(&payload)?;
         Ok(())
@@ -144,9 +157,11 @@ impl Hook for SmalltalkHook {
     ) -> Result<(), HookError> {
         let mut value = serde_json::to_value(&*query)
             .map_err(|error| HookError::Store(StoreError::Serialize(error.to_string())))?;
-        self.0
-            .before_read(script_entity(set_name), key.map(key_value), &mut value)
-            .map_err(script_err)?;
+        run_script(|| {
+            self.0
+                .before_read(script_entity(set_name), key.map(key_value), &mut value)
+        })
+        .map_err(script_err)?;
         *query = serde_json::from_value(value)
             .map_err(|error| HookError::Hook(format!("{set_name}.before_read: query: {error}")))?;
         Ok(())
@@ -164,9 +179,11 @@ impl Hook for SmalltalkHook {
                 .map(record_to_value)
                 .collect::<Result<Vec<_>, _>>()?,
         );
-        self.0
-            .after_read(script_entity(set_name), "list", None, None, &mut payload)
-            .map_err(script_err)?;
+        run_script(|| {
+            self.0
+                .after_read(script_entity(set_name), "list", None, None, &mut payload)
+        })
+        .map_err(script_err)?;
         let Value::Array(items) = payload else {
             return Err(HookError::Hook("after_read: Liste erwartet".into()));
         };
@@ -185,15 +202,16 @@ impl Hook for SmalltalkHook {
         property: &str,
         value: &mut Value,
     ) -> Result<(), HookError> {
-        self.0
-            .after_read(
+        run_script(|| {
+            self.0.after_read(
                 script_entity(set_name),
                 "property",
                 Some(key_value(key)),
                 Some(property),
                 value,
             )
-            .map_err(script_err)
+        })
+        .map_err(script_err)
     }
 }
 
@@ -325,10 +343,11 @@ impl ActionHandler for SmalltalkAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
-        let patch = self
-            .hooks
-            .action(script_entity(&self.set), &self.name, record)
-            .map_err(|error| ActionError::Failed(error.to_string()))?;
+        let patch = run_script(|| {
+            self.hooks
+                .action(script_entity(&self.set), &self.name, record)
+        })
+        .map_err(|error| ActionError::Failed(error.to_string()))?;
         let patch = crate::extension::resolve_action_patch(&ddic, entity, patch)?;
         state.store.patch_entity(&self.set, key, &patch).await?;
         let updated = state

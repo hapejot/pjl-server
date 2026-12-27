@@ -2,7 +2,9 @@
 //!
 //! Unterstuetzt sind Woerter, `"Phrasen"`, `AND`/`OR`/`NOT` (nur in
 //! Grossbuchstaben) und Klammern. Nebeneinander stehende Begriffe sind
-//! UND-verknuepft. Bindung: `NOT` vor `AND` vor `OR`.
+//! UND-verknuepft. Bindung: `NOT` vor `AND` vor `OR`. Ein Operator ohne
+//! passenden Begriff gilt als normales Suchwort: Oberflaechen reichen die
+//! Eingabe unveraendert durch, `sap OR` soll dort kein Fehler sein.
 //!
 //! Durch die Uebersetzung in [`Expr`] braucht kein Store eine eigene
 //! Suchfunktion; alle verhalten sich wie bei `$filter`.
@@ -77,6 +79,22 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     Ok(tokens)
 }
 
+/// Macht Operatoren zu Suchwoertern, denen links oder rechts ein Operand fehlt.
+fn words_from_dangling_operators(mut tokens: Vec<Token>) -> Vec<Token> {
+    for i in 0..tokens.len() {
+        let after_operand = i > 0 && matches!(tokens[i - 1], Token::Term(_) | Token::RParen);
+        let before_operand = !matches!(tokens.get(i + 1), None | Some(Token::RParen));
+        let word = match tokens[i] {
+            Token::And if !(after_operand && before_operand) => "AND",
+            Token::Or if !(after_operand && before_operand) => "OR",
+            Token::Not if !before_operand => "NOT",
+            _ => continue,
+        };
+        tokens[i] = Token::Term(word.into());
+    }
+    tokens
+}
+
 /// Rest einer Phrase nach dem oeffnenden Anfuehrungszeichen. `\"` und `\\` sind
 /// maskierte Zeichen.
 fn phrase(chars: &mut impl Iterator<Item = char>) -> Result<String, String> {
@@ -144,7 +162,7 @@ impl Parser {
 impl SearchExpr {
     /// `Ok(None)` bei leerer Eingabe: ein geleertes Suchfeld schraenkt nicht ein.
     pub fn parse(input: &str) -> Result<Option<Self>, String> {
-        let tokens = tokenize(input)?;
+        let tokens = words_from_dangling_operators(tokenize(input)?);
         if tokens.is_empty() {
             return Ok(None);
         }

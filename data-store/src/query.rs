@@ -3,11 +3,13 @@
 //! `$skip` und `$top` in jeder Implementierung identisch.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 
 use odata::query::{Expr, ODataQuery, SortDirection};
 use serde_json::Value;
 
 use crate::datastore::DataRecord;
+use crate::error::StoreError;
 use crate::filter_eval::evaluate;
 use crate::schema::{Cardinality, EntitySet};
 
@@ -23,6 +25,61 @@ pub fn expand_key_columns(set: &EntitySet, query: &ODataQuery) -> Vec<String> {
         .filter(|a| matches!(a.cardinality, Cardinality::ToOne))
         .map(|a| a.foreign_key.column().to_string())
         .collect()
+}
+
+/// `$select` innerhalb von `$expand`: welche Felder der eingebetteten Saetze in
+/// die Antwort kommen.
+///
+/// Angewendet wird es erst beim Einbetten. Bis dahin brauchen die Stores auch
+/// nicht angeforderte Spalten, etwa Fremdschluessel zum Gruppieren.
+pub struct ExpandProjection(Option<HashSet<String>>);
+
+impl ExpandProjection {
+    /// Schluessel und Draft-Flags; sie stehen auch in der Hauptliste immer in der Antwort.
+    const ALWAYS: [&'static str; 4] = ["ID", "IsActiveEntity", "HasActiveEntity", "HasDraftEntity"];
+    /// Eigenschaften des Draft-Modells, die nicht als Spalte im Schema stehen.
+    const VIRTUAL: [&'static str; 4] = [
+        "DraftAdministrativeData",
+        "DraftAdministrativeData_ID",
+        "DraftMessages",
+        "SiblingEntity",
+    ];
+
+    /// Ein Feld, das `set` nicht kennt, ist ein Fehler.
+    pub fn new(set: &EntitySet, query: &ODataQuery) -> Result<Self, StoreError> {
+        if query.select.is_empty() || query.select.iter().any(|s| s == "*") {
+            return Ok(Self(None));
+        }
+        let mut keep: HashSet<String> = Self::ALWAYS.map(String::from).into();
+        for path in &query.select {
+            let name = path.split('/').next().unwrap_or(path);
+            let known = set.has_column(name)
+                || set.get_association(name).is_ok()
+                || Self::ALWAYS.contains(&name)
+                || Self::VIRTUAL.contains(&name);
+            if !known {
+                return Err(StoreError::Metadata(format!(
+                    "$select: '{}' hat kein Feld '{name}'",
+                    set.name
+                )));
+            }
+            keep.insert(name.to_string());
+        }
+        for item in &query.expand {
+            keep.insert(format!("{}@odata.count", item.navigation_property));
+            keep.insert(item.navigation_property.clone());
+        }
+        Ok(Self(Some(keep)))
+    }
+
+    /// Eingebettete Darstellung eines Satzes.
+    pub fn embed(&self, record: &DataRecord) -> Value {
+        let mut value = record.core_json();
+        if let (Some(keep), Some(object)) = (&self.0, value.as_object_mut()) {
+            object.retain(|name, _| keep.contains(name));
+        }
+        value
+    }
 }
 
 /// Ordnungsrelation fuer JSON-Werte. `Null` sortiert vor allen anderen Werten,
@@ -73,6 +130,32 @@ pub fn apply_paging(records: &mut Vec<DataRecord>, query: &ODataQuery) {
     if let Some(top) = query.top {
         records.truncate(top as usize);
     }
+}
+
+/// Wendet `$skip` und `$top` je Elternsatz an, fuer `$expand=nav($top=...)`: die
+/// Kinder aller Eltern liegen in einer Liste, `foreign_key` nennt den Elternsatz.
+/// Die Reihenfolge bleibt erhalten.
+///
+/// Liefert die Anzahl der Kinder je Elternsatz vor dem Abschneiden (`$count`).
+pub fn apply_paging_per_parent(
+    records: &mut Vec<DataRecord>,
+    foreign_key: &str,
+    query: &ODataQuery,
+) -> HashMap<String, usize> {
+    let skip = query.skip.unwrap_or(0) as usize;
+    let top = query.top.map_or(usize::MAX, |top| top as usize);
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    records.retain(|record| {
+        let parent = match record.get(foreign_key) {
+            Some(Value::String(id)) => id,
+            other => other.unwrap_or(Value::Null).to_string(),
+        };
+        let position = seen.entry(parent).or_default();
+        let keep = *position >= skip && *position - skip < top;
+        *position += 1;
+        keep
+    });
+    seen
 }
 
 /// `$filter`, `$orderby`, `$skip`, `$top` in dieser Reihenfolge.

@@ -55,6 +55,207 @@ fn bin(op: BinOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
+/// `$filter` in `$expand` schraenkt die eingebetteten Saetze ein, nicht die Eltern.
+#[tokio::test]
+async fn nested_filter_restricts_expanded_records() {
+    let store = seeded().await;
+    let expand = |nav: &str, filter: &str| {
+        let mut query = ODataQuery::new().expand(nav);
+        query.expand[0].nested_query.filter = Some(Expr::parse(filter).unwrap());
+        query
+    };
+    for (filter, expected) in [
+        ("contains(tolower(Material),'m-2')", 1),
+        ("startswith(Material,'M-') and Qty eq 1", 2),
+        // Navigation im verschachtelten Filter.
+        ("Order/Status eq 'New'", 2),
+        ("Material eq 'X'", 0),
+    ] {
+        let rows = store
+            .get_collection(ORDERS, &expand("_Items", filter))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{filter}");
+        assert_eq!(
+            rows[0]["_Items"].as_array().unwrap().len(),
+            expected,
+            "{filter}"
+        );
+    }
+    for (filter, found) in [("Name eq 'Mueller GmbH'", true), ("Name eq 'X'", false)] {
+        let row = store
+            .read_entity(ORDERS, &active(1), &expand("Customer", filter))
+            .await
+            .unwrap();
+        assert_eq!(!row["Customer"].is_null(), found, "{filter}");
+    }
+}
+
+/// `$orderby`, `$skip` und `$top` in `$expand` gelten je Elternsatz.
+#[tokio::test]
+async fn nested_orderby_and_paging_apply_per_parent() {
+    let store = seeded().await;
+    store
+        .create_entity(
+            ORDERS,
+            &json!({"ID": uuid(2), "IsActiveEntity": true, "Amount": 480, "Status": "New"}),
+        )
+        .await
+        .unwrap();
+    for (id, material) in [(20, "M-300"), (21, "M-500"), (22, "M-400")] {
+        store
+            .create_entity(
+                ITEMS,
+                &json!({"ID": uuid(id), "IsActiveEntity": true, "Order_ID": uuid(2),
+                        "Material": material, "Qty": 1}),
+            )
+            .await
+            .unwrap();
+    }
+    let materials = async |direction, skip, top, filter: Option<&str>| {
+        let mut query = ODataQuery::new()
+            .order_by("Amount", SortDirection::Asc)
+            .expand("_Items");
+        let nested = &mut query.expand[0].nested_query;
+        nested.orderby = ODataQuery::new().order_by("Material", direction).orderby;
+        nested.skip = skip;
+        nested.top = top;
+        nested.filter = filter.map(|f| Expr::parse(f).unwrap());
+        let rows = store.get_collection(ORDERS, &query).await.unwrap();
+        rows.iter()
+            .map(|row| {
+                row["_Items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["Material"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+    };
+    use SortDirection::{Asc, Desc};
+    assert_eq!(
+        materials(Asc, None, None, None).await,
+        ["M-100 M-200", "M-300 M-400 M-500"]
+    );
+    assert_eq!(
+        materials(Desc, None, Some(1), None).await,
+        ["M-200", "M-500"]
+    );
+    assert_eq!(
+        materials(Asc, Some(1), Some(1), None).await,
+        ["M-200", "M-400"]
+    );
+    assert_eq!(materials(Asc, Some(2), None, None).await, ["", "M-500"]);
+    assert_eq!(materials(Asc, None, Some(0), None).await, ["", ""]);
+    // Gefiltert wird vor dem Abschneiden.
+    assert_eq!(
+        materials(Asc, None, Some(1), Some("Material gt 'M-300'")).await,
+        ["", "M-400"]
+    );
+
+    let mut query = ODataQuery::new().expand("_Items");
+    query.expand[0].nested_query.orderby = ODataQuery::new().order_by("GibtsNicht", Asc).orderby;
+    assert!(store.get_collection(ORDERS, &query).await.is_err());
+}
+
+/// `$count` in `$expand` zaehlt nach dem Filtern, aber vor `$skip` und `$top`.
+#[tokio::test]
+async fn nested_count_ignores_paging() {
+    let store = seeded().await;
+    store
+        .create_entity(
+            ORDERS,
+            &json!({"ID": uuid(2), "IsActiveEntity": true, "Amount": 480}),
+        )
+        .await
+        .unwrap();
+    for (filter, expected) in [(None, 2), (Some("Material eq 'M-200'"), 1)] {
+        let mut query = ODataQuery::new()
+            .order_by("Amount", SortDirection::Asc)
+            .expand("_Items");
+        let nested = &mut query.expand[0].nested_query;
+        nested.count = true;
+        nested.top = Some(1);
+        nested.filter = filter.map(|f| Expr::parse(f).unwrap());
+        let rows = store.get_collection(ORDERS, &query).await.unwrap();
+        assert_eq!(rows[0]["_Items@odata.count"], json!(expected), "{filter:?}");
+        assert_eq!(rows[0]["_Items"].as_array().unwrap().len(), 1);
+        assert_eq!(rows[1]["_Items@odata.count"], json!(0));
+    }
+    let rows = store
+        .get_collection(ORDERS, &ODataQuery::new().expand("_Items"))
+        .await
+        .unwrap();
+    assert!(rows[0].get("_Items@odata.count").is_none());
+}
+
+/// `$expand` in `$expand`, ueber ToMany und ToOne hinweg.
+#[tokio::test]
+async fn nested_expand_is_applied_recursively() {
+    let store = seeded().await;
+    let mut query = ODataQuery::new().expand("_Items");
+    let items = &mut query.expand[0].nested_query;
+    **items = ODataQuery::new().expand("Order");
+    *items.expand[0].nested_query = ODataQuery::new().expand("Customer").expand("_Items");
+    items.expand[0].nested_query.expand[1].nested_query.top = Some(1);
+
+    let row = store.read_entity(ORDERS, &active(1), &query).await.unwrap();
+    let items = row["_Items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert_eq!(item["Order"]["Customer"]["Name"], json!("Mueller GmbH"));
+        assert_eq!(item["Order"]["_Items"].as_array().unwrap().len(), 1);
+    }
+}
+
+/// `$select` in `$expand` laesst nur die genannten Felder, Schluessel und
+/// verschachtelten Navigationen uebrig.
+#[tokio::test]
+async fn nested_select_limits_embedded_fields() {
+    let store = seeded().await;
+    let query = |nav: &str, fields: &[&str]| {
+        let mut query = ODataQuery::new().expand(nav);
+        query.expand[0].nested_query.select = fields.iter().map(|f| f.to_string()).collect();
+        query
+    };
+
+    // Weder Fremdschluessel noch Sortierfeld sind ausgewaehlt, beide wirken trotzdem.
+    let mut items = query("_Items", &["Qty"]);
+    let nested = &mut items.expand[0].nested_query;
+    nested.orderby = ODataQuery::new()
+        .order_by("Material", SortDirection::Desc)
+        .orderby;
+    nested.expand = ODataQuery::new().expand("Order").expand;
+    let row = store.read_entity(ORDERS, &active(1), &items).await.unwrap();
+    let embedded = row["_Items"].as_array().unwrap();
+    assert_eq!(embedded.len(), 2);
+    assert_eq!(embedded[0]["ID"], json!(uuid(11)));
+    assert_eq!(embedded[0]["IsActiveEntity"], json!(true));
+    assert_eq!(embedded[0]["Qty"], json!(1));
+    assert_eq!(embedded[0]["Order"]["Status"], json!("New"));
+    for hidden in ["Material", "Order_ID"] {
+        assert!(embedded[0].get(hidden).is_none(), "{hidden}");
+    }
+
+    let customer = async |fields: &[&str]| {
+        store
+            .read_entity(ORDERS, &active(1), &query("Customer", fields))
+            .await
+            .map(|row| row["Customer"].clone())
+    };
+    assert!(customer(&["ID"]).await.unwrap().get("Name").is_none());
+    for fields in [&["Name"][..], &["*"], &[]] {
+        assert_eq!(
+            customer(fields).await.unwrap()["Name"],
+            json!("Mueller GmbH"),
+            "{fields:?}"
+        );
+    }
+    assert!(customer(&["GibtsNicht"]).await.is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Schema-Durchsetzung
 // ---------------------------------------------------------------------------

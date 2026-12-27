@@ -108,7 +108,7 @@ Der `DdicStore` persistiert die folgenden 27 Sets. Die Pfade bezeichnen die jewe
 | `AppModuleSet`, `AppControllerExtensionSet` | App-Module und Controller-Erweiterungen | `apps[].ui.modules[]`, `apps[].ui.controller_extensions[]` |
 | `EntitySeedSet`, `EntitySeedValueSet` | Seed-Datensätze und ihre Feldwerte | `entities[].seed[]` |
 
-Die festen Katalog-Sets (z. B. EDM-Typen, Prioritäten und Platzierungen) werden für die Designer-Oberfläche erzeugt und nicht in `ddic.json` gespeichert.
+Die festen Katalog-Sets (z. B. EDM-Typen, Prioritäten und Platzierungen) werden für die Designer-Oberfläche erzeugt und nicht in `ddic.json` gespeichert. Ebenso wird `EntityMemberSet` (auswählbare Felder je Entität und Verwendung) bei jedem Lesen aus dem aktuellen Entwurf abgeleitet.
 
 Für einen Multiline-Abschnitt, dessen besondere Darstellung erhalten bleiben soll, wird in `EntityFacetSet` eine Facette mit `facet` gleich dem Feldnamen, optionalem `title` und gewünschtem `order` angelegt. In `EntityFacetFieldSet` wird dafür kein Kinddatensatz angelegt; so bleibt es ein eigener Langtext-Abschnitt statt einer normalen Feldgruppe.
 

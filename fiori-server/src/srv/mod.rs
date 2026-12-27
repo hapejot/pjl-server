@@ -1014,7 +1014,13 @@ fn materialize(
         ) => {
             let records: Vec<Value> = records
                 .into_iter()
-                .map(|r| entity_json(state, &spec, json!(r)))
+                .map(|r| {
+                    let mut value = entity_json(state, &spec, json!(r));
+                    // Nicht jeder Store kuerzt selbst. UI5 haelt mitgelieferte Properties fuer
+                    // geladen, fordert sie nie an und uebergeht sie bei Side Effects.
+                    project_entity(&spec, &mut value, query);
+                    value
+                })
                 .collect();
             let mut value = json!({ "@odata.context": context, "value": records });
             if let Some(count) = count {
@@ -1401,8 +1407,8 @@ fn entity_key(spec: &EntitySpec, segment: &PathSegment) -> Result<EntityKey, ODa
     ))
 }
 
-/// `$select` beim Lesen eines einzelnen Satzes. Schluessel und Draft-Eigenschaften
-/// bleiben wie in der Liste immer stehen.
+/// Kuerzt einen Satz der Antwort auf `$select`. Schluessel und Draft-Eigenschaften
+/// bleiben immer stehen.
 fn project_entity(spec: &EntitySpec, value: &mut Value, query: &ODataQuery) {
     if query.select.is_empty() || query.select.iter().any(|s| s.trim() == "*") {
         return;

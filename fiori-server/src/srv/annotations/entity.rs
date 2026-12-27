@@ -204,7 +204,11 @@ impl Annotations {
             }
         }
         for (field, value) in x.filter_defaults() {
-            let annotation = match value {
+            // Beim Start geprueft (`validate_filter_defaults`).
+            let Ok((column, value)) = ddic.resolve_filter_default(x, field, value) else {
+                continue;
+            };
+            let annotation = match &value {
                 spec::FilterDefault::Text(t) => {
                     Annotation::new("Common.FilterDefaultValue").string(t)
                 }
@@ -213,7 +217,7 @@ impl Annotations {
                 }
             };
             annotations.push(Annotations {
-                target: format!("Service.{}/{}", x.name(), field),
+                target: format!("Service.{}/{}", x.name(), column),
                 annotations: vec![annotation],
             });
         }

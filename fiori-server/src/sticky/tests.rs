@@ -557,6 +557,25 @@ async fn direct_changesets_are_atomic_and_invalid_batches_return_errors() {
     assert!(!headers.contains_key(CONTEXT));
 }
 
+/// UI5 laedt nur nach, was in der Liste fehlt: `$select` muss die Zeilen kuerzen.
+#[tokio::test]
+async fn collections_contain_only_selected_properties() {
+    let fixture = Fixture::new();
+    let (_, rows) = fixture
+        .call(
+            Method::GET,
+            "/PackageSet?$select=ID,name&$count=true",
+            Value::Null,
+            None,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(rows["@odata.count"], 1);
+    let mut names: Vec<_> = rows["value"][0].as_object().unwrap().keys().collect();
+    names.sort();
+    assert_eq!(names, ["ID", "name"]);
+}
+
 struct RejectPatch;
 
 #[async_trait::async_trait]

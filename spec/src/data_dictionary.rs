@@ -5,7 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::entity_spec::{DEFAULT_TITLE_FIELD, FacetSpec};
+use crate::entity_spec::{
+    ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, ValueListFilter,
+};
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{AtomValueList, EntitySpec, FieldSpec, Relationship, app::App, package::Package};
 use tracing::*;
@@ -82,14 +84,73 @@ impl DataDictionary {
             )
         };
 
+        // Feldnamen werden ausgewaehlt statt getippt. `usage` siehe `EntityMember` unten,
+        // `owner` ist die Property mit der ID der Entitaet, deren Felder angeboten werden.
+        let member_field = |name: &str, label: &str, usage: &str, owner: &str| {
+            FieldSpec::atom(name, label, "Edm.String").with_value_list(AtomValueList::EntityRef {
+                entity_set: "EntityMemberSet".into(),
+                key_property: "name".into(),
+                display_property: Some("label".into()),
+                filters: vec![ValueListFilter::new(owner, "entity_ID")],
+                constant_filters: vec![ConstantFilter {
+                    target_property: "usage".into(),
+                    value: usage.into(),
+                }],
+                prefer_dialog: false,
+            })
+        };
+        // Wie `member_field`, aber mit Freitext: hier sind auch andere Angaben zulaessig.
+        // Der Dialog zeigt seine Filter an, daher ist `owner` hier der Name der Entitaet.
+        let open_member_field = |name: &str, label: &str, usage: &str, owner: &str| {
+            let mut field = member_field(name, label, usage, owner);
+            if let FieldSpec::Atom {
+                value_list:
+                    Some(AtomValueList::EntityRef {
+                        prefer_dialog,
+                        filters,
+                        ..
+                    }),
+                ..
+            } = &mut field
+            {
+                *filters = vec![ValueListFilter::new(owner, "entity")];
+                *prefer_dialog = true;
+            }
+            field
+        };
+        // Vom Designer-Store berechnete ID einer Entitaet, nur fuer die Wertehilfen.
+        let derived_id = |name: &str| FieldSpec::atom(name, name, "Edm.Guid").computed();
+        let derived_name = |name: &str| FieldSpec::atom(name, name, "Edm.String").computed();
+        let hide = |entity: EntitySpec, fields: &[&str]| EntitySpec {
+            ui: Some(EntityUi {
+                hidden_fields: fields.iter().map(|f| f.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..entity
+        };
+        // Abgeleitet, nicht gespeichert: Namen, die an einer Entitaet je Verwendung waehlbar sind.
+        let mut member_ent = EntitySpec::new("EntityMember", core.name(), "Entity Members")
+            .field(FieldSpec::atom("name", "Name", "Edm.String").computed())
+            .field(FieldSpec::atom("label", "Label", "Edm.String").computed())
+            .field(FieldSpec::atom("usage", "Usage", "Edm.String").computed())
+            .field(derived_id("entity_ID"))
+            .field(FieldSpec::atom("entity", "Entity", "Edm.String").computed())
+            .without_audit();
+        // Ueberschrift der Spalte `name` in der Wertehilfe.
+        member_ent.set_type_name(Some("Name".into()));
+
         let entity_ent = EntitySpec::new("Entity", core.name(), "Entities")
             .field(FieldSpec::atom("name", "Name", "Edm.String"))
             .field(FieldSpec::bool_field("draft_enabled", "Draft Enabled"))
             .field(FieldSpec::atom("plural", "Plural", "Edm.String"))
             .field(FieldSpec::atom("type_name", "Singular Label", "Edm.String"))
-            .field(FieldSpec::atom("title_field", "Title Field", "Edm.String"))
+            .field(member_field("title_field", "Title Field", "text", "ID"))
             .field(FieldSpec::bool_field("audited", "Audited"));
 
+        let mut target_set = FieldSpec::atom("entity_set", "Target Entity Set", "Edm.String");
+        if let FieldSpec::Atom { side_effects, .. } = &mut target_set {
+            side_effects.push("target_entity".into());
+        }
         let field_ent = EntitySpec::new("Field", core.name(), "Fields")
             .field(FieldSpec::atom("name", "Name", "Edm.String"))
             .field(FieldSpec::atom("role", "Role", "Edm.String"))
@@ -109,30 +170,30 @@ impl DataDictionary {
                 "Value Help Type",
                 "ValueHelpTypeSet",
             ))
-            .field(FieldSpec::atom(
-                "entity_set",
-                "Target Entity Set",
-                "Edm.String",
-            ))
-            .field(FieldSpec::atom(
+            .field(target_set)
+            .field(open_member_field(
                 "key_property",
                 "Key Property",
-                "Edm.String",
+                "property",
+                "target_entity",
             ))
-            .field(FieldSpec::atom(
+            .field(open_member_field(
                 "display_property",
                 "Display Property",
-                "Edm.String",
+                "property",
+                "target_entity",
             ))
+            .field(derived_name("target_entity"))
             .field(fixed_value_field(
                 "display_format",
                 "Display Format",
                 "DisplayFormatSet",
             ))
-            .field(FieldSpec::atom(
+            .field(member_field(
                 "unit_field",
                 "Unit or Currency Field",
-                "Edm.String",
+                "text",
+                "entity_ID",
             ))
             .field(fixed_value_field(
                 "measure_kind",
@@ -207,6 +268,7 @@ impl DataDictionary {
             .field(FieldSpec::atom("value", "Value", "Edm.String"))
             .field(FieldSpec::atom("label", "Label", "Edm.String"))
             .field(FieldSpec::atom("sort", "Sort", "Edm.Int64"))
+            .field(FieldSpec::atom("list_name", "Value List", "Edm.String").computed())
             .without_audit();
         let package_field = || {
             FieldSpec::atom("package", "Package", "Edm.String").with_value_list(
@@ -252,34 +314,61 @@ impl DataDictionary {
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
             .without_audit();
         let list_column_ent = EntitySpec::new("EntityListColumn", core.name(), "List Columns")
-            .field(FieldSpec::atom("field", "Field", "Edm.String"))
+            .field(member_field("field", "Field", "column", "owner_ID"))
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
             .field(FieldSpec::atom("width", "Width", "Edm.String"))
             .field(fixed_value_field("priority", "Priority", "PrioritySet"))
+            .field(derived_id("owner_ID"))
             .without_audit();
-        let filter_default_ent =
+        // Die Wertehilfe zeigt nur die Festwerte des gewaehlten Felds. Dessen Liste traegt der
+        // Designer-Store in `value_list` ein; nach Aenderung von `field` laedt FE sie nach.
+        // `field` waehlt aus den Feldern derselben Entitaet: ein Tippfehler liesse die Liste leer.
+        // Gefiltert wird ueber den Listennamen, denn der Dialog zeigt den Filterwert an.
+        let mut default_field = member_field("field", "Field", "filter", "entity_ID");
+        if let FieldSpec::Atom { side_effects, .. } = &mut default_field {
+            side_effects.push("value_list".into());
+        }
+        let mut default_values =
+            AtomValueList::entity_ref("ValueSet", "value", Some("label")).dialog();
+        if let AtomValueList::EntityRef { filters, .. } = &mut default_values {
+            filters.push(ValueListFilter {
+                local_property: "value_list".into(),
+                target_property: "list_name".into(),
+            });
+        }
+        let mut filter_default_ent =
             EntitySpec::new("EntityFilterDefault", core.name(), "Filter Defaults")
-                .field(FieldSpec::atom("field", "Field", "Edm.String"))
-                .field(FieldSpec::atom("value", "Value", "Edm.String"))
-                .field(FieldSpec::bool_field("is_boolean", "Boolean Value"))
+                .field(default_field)
+                .field(
+                    FieldSpec::atom("value", "Value", "Edm.String").with_value_list(default_values),
+                )
+                .field(FieldSpec::atom("value_list", "Value List", "Edm.String").computed())
                 .without_audit();
+        filter_default_ent.add_facet(FacetSpec::new(
+            "General",
+            None,
+            None,
+            vec!["field".into(), "value".into()],
+        ));
         let selection_field_ent =
             EntitySpec::new("EntitySelectionField", core.name(), "Selection Fields")
-                .field(FieldSpec::atom("field", "Field", "Edm.String"))
+                .field(member_field("field", "Field", "selection", "entity_ID"))
                 .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
                 .without_audit();
         let facet_ent = EntitySpec::new("EntityFacet", core.name(), "Facets")
-            .field(FieldSpec::atom("facet", "Facet", "Edm.String"))
+            .field(open_member_field("facet", "Facet", "facet", "owner"))
+            .field(derived_name("owner"))
             .field(FieldSpec::atom("view", "List View", "Edm.String"))
             .field(FieldSpec::atom("title", "Title", "Edm.String"))
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
             .without_audit();
         let facet_field_ent = EntitySpec::new("EntityFacetField", core.name(), "Facet Fields")
-            .field(FieldSpec::atom("field", "Field", "Edm.String"))
+            .field(member_field("field", "Field", "field", "owner_ID"))
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
+            .field(derived_id("owner_ID"))
             .without_audit();
         let hidden_field_ent = EntitySpec::new("EntityHiddenField", core.name(), "Hidden Fields")
-            .field(FieldSpec::atom("field", "Field", "Edm.String"))
+            .field(member_field("field", "Field", "field", "entity_ID"))
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
             .without_audit();
         let hidden_facet_ent = EntitySpec::new("EntityHiddenFacet", core.name(), "Hidden Facets")
@@ -299,7 +388,8 @@ impl DataDictionary {
                 .field(FieldSpec::atom("key", "Key", "Edm.String"))
                 .field(FieldSpec::atom("header", "Header", "Edm.String"))
                 .field(FieldSpec::atom("fragment", "Fragment", "Edm.String"))
-                .field(FieldSpec::atom("anchor", "Anchor", "Edm.String"))
+                .field(open_member_field("anchor", "Anchor", "column", "owner"))
+                .field(derived_name("owner"))
                 .field(fixed_value_field("placement", "Placement", "PlacementSet"))
                 .field(FieldSpec::atom("width", "Width", "Edm.String"))
                 .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
@@ -312,22 +402,32 @@ impl DataDictionary {
                 .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
                 .without_audit();
         let field_side_effect_ent = EntitySpec::new("FieldSideEffect", core.name(), "Side Effects")
-            .field(FieldSpec::atom("target", "Target Field", "Edm.String"))
+            .field(open_member_field(
+                "target",
+                "Target Field",
+                "property",
+                "owner",
+            ))
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
+            .field(derived_name("owner"))
             .without_audit();
         let value_help_filter_ent =
             EntitySpec::new("ValueHelpFilter", core.name(), "Value Help Filters")
-                .field(FieldSpec::atom(
+                .field(open_member_field(
                     "local_property",
                     "Local Field",
-                    "Edm.String",
+                    "property",
+                    "owner",
                 ))
-                .field(FieldSpec::atom(
+                .field(open_member_field(
                     "target_property",
                     "Target Field",
-                    "Edm.String",
+                    "property",
+                    "target_entity",
                 ))
                 .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
+                .field(derived_name("owner"))
+                .field(derived_name("target_entity"))
                 .without_audit();
         let app_module_ent = EntitySpec::new("AppModule", core.name(), "App Modules")
             .field(FieldSpec::atom("module", "Module", "Edm.String"))
@@ -359,13 +459,14 @@ impl DataDictionary {
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
             .without_audit();
         let seed_value_ent = EntitySpec::new("EntitySeedValue", core.name(), "Seed Values")
-            .field(FieldSpec::atom("field", "Field", "Edm.String"))
+            .field(open_member_field("field", "Field", "property", "owner"))
             .field(FieldSpec::atom("value", "Value", "Edm.String"))
             .field(fixed_value_field(
                 "value_type",
                 "Value Type",
                 "SeedValueTypeSet",
             ))
+            .field(derived_name("owner"))
             .without_audit();
 
         let rel = Relationship::new("entity_fields", core.name())
@@ -604,31 +705,32 @@ impl DataDictionary {
             entities: vec![
                 entity_ent,
                 relation_ent,
-                field_ent,
-                value_ent,
+                hide(field_ent, &["target_entity"]),
+                hide(value_ent, &["list_name"]),
                 package_ent,
                 app_ent,
                 value_list_ent,
                 component_ent,
                 component_use_ent,
                 list_view_ent,
-                list_column_ent,
+                hide(list_column_ent, &["owner_ID"]),
                 filter_default_ent,
                 selection_field_ent,
-                facet_ent,
-                facet_field_ent,
+                hide(facet_ent, &["owner"]),
+                hide(facet_field_ent, &["owner_ID"]),
                 hidden_field_ent,
                 hidden_facet_ent,
                 ui_section_ent,
-                ui_column_ent,
+                hide(ui_column_ent, &["owner"]),
                 ui_template_ent,
-                field_side_effect_ent,
-                value_help_filter_ent,
+                hide(field_side_effect_ent, &["owner"]),
+                hide(value_help_filter_ent, &["owner", "target_entity"]),
                 app_module_ent,
                 app_extension_ent,
                 component_role_ent,
                 seed_ent,
-                seed_value_ent,
+                hide(seed_value_ent, &["owner"]),
+                member_ent,
             ]
             .into_iter()
             .chain(fixed_value_entities)
@@ -786,6 +888,69 @@ impl DataDictionary {
                     "Beziehung '{}': Angabe fehlt: {}",
                     relationship.name(),
                     missing.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Filtervorbelegung aufloesen: gefilterte Spalte und deren Wert. Bei Feldern mit
+    /// Festwertliste steht in `ddic.json` der Code; gefiltert wird ueber den Fremdschluessel.
+    pub fn resolve_filter_default(
+        &self,
+        entity: &EntitySpec,
+        field: &str,
+        value: &FilterDefault,
+    ) -> Result<(String, FilterDefault), String> {
+        let ctx = format!("{}.filter_defaults '{field}'", entity.name());
+        let target = match entity.field_by_name(field) {
+            None => return Err(format!("{ctx}: Feld existiert nicht")),
+            Some(FieldSpec::Atom { .. } | FieldSpec::Measure { .. }) => {
+                return Ok((field.to_string(), value.clone()));
+            }
+            Some(FieldSpec::Lookup { entity, .. }) => entity,
+        };
+        let list = self
+            .value_lists
+            .iter()
+            .find(|list| list.name() == target)
+            .ok_or_else(|| format!("{ctx}: Verknuepfungen lassen sich nicht vorbelegen"))?;
+        let entry = match value {
+            FilterDefault::Text(code) => list.values().iter().find(|v| v.code() == code),
+            FilterDefault::Flag(_) => None,
+        }
+        .ok_or_else(|| {
+            let codes: Vec<&str> = list.values().iter().map(|v| v.code()).collect();
+            format!(
+                "{ctx}: Wert nicht in Festwertliste '{}', erlaubt: {}",
+                list.name(),
+                codes.join(", ")
+            )
+        })?;
+        let key = if list.code_key() {
+            entry.code().to_string()
+        } else {
+            value_list::entry_id(list.id(), entry.code()).to_string()
+        };
+        Ok((self.fk_column(target, field), FilterDefault::Text(key)))
+    }
+
+    /// `filter_defaults` pruefen. Setzt [`Self::apply_value_list_lookups`] voraus.
+    pub fn validate_filter_defaults(&self) -> Result<(), String> {
+        for entity in &self.entities {
+            for (field, value) in &entity.filter_defaults {
+                self.resolve_filter_default(entity, field, value)?;
+                let Some(FieldSpec::Atom { edm_type, .. }) = entity.field_by_name(field) else {
+                    continue;
+                };
+                let expected = match (edm_type == "Edm.Boolean", value) {
+                    (true, FilterDefault::Text(_)) => "true oder false (ohne Anfuehrungszeichen)",
+                    (false, FilterDefault::Flag(_)) => "Text",
+                    _ => continue,
+                };
+                return Err(format!(
+                    "{}.filter_defaults '{field}': erwartet {expected}",
+                    entity.name()
                 ));
             }
         }
@@ -1455,6 +1620,8 @@ mod list_view_tests;
 #[cfg(test)]
 mod value_list_tests;
 
+#[cfg(test)]
+mod filter_default_tests;
 #[cfg(test)]
 mod primary_key_tests;
 #[cfg(test)]

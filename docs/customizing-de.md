@@ -99,6 +99,37 @@ automatisch ausgeblendet.
   schreibt beim Start eine Warnung ins Protokoll.
 * `title_field` ist auch im Overlay und im Designer („Title Field“) möglich.
 
+### Filter-Vorbelegung (`filter_defaults`)
+
+```json
+"filter_defaults": { "name": "Demo", "active": true, "status": "open" }
+```
+
+* Der Wert richtet sich nach dem Feld: Text für `Edm.String`, `true`/`false` für `Edm.Boolean`. Bei einem
+  Feld mit Festwertliste steht hier der **Code** des Eintrags; der Server übersetzt ihn in den Schlüssel.
+* Unbekannte Felder und Codes sowie unpassende Typen verhindern das Speichern und den Start mit einer Meldung.
+* Je Feld ist ein Wert möglich. Verknüpfungen auf andere Entitäten lassen sich nicht vorbelegen.
+* Im Designer („Filter Defaults“) wählt man „Field“ aus den Feldern der Entität. „Value“ bietet dann die Werte
+  der Festwertliste dieses Felds an. Hat das Feld keine, bleibt die Auswahl leer und der Wert wird eingetippt.
+  Der Filter im Dialog nennt die Liste, z. B. `OpportunityStage`, oder „(keine Werteliste)“.
+
+### Feldauswahl im Designer
+
+Wo der Designer einen vorhandenen Feldnamen erwartet, bietet er die passenden Felder zur Auswahl an:
+
+| Stelle | Angeboten werden | Freie Eingabe |
+|---|---|---|
+| Title Field, Unit Field | Textfelder der Entität | nein |
+| Filter Defaults, Selection Fields, List Columns, Hidden Fields, Facet Fields | dort verwendbare Felder der Entität | nein |
+| Facets | `General`, `Default`, Langtextfelder und Listennavigationen | ja, für eigene Abschnitte |
+| Key/Display Property, Ziel eines Value-Help-Filters | Properties der Ziel-Entität | ja |
+| lokale Property eines Value-Help-Filters, Side Effects, Seed-Werte, Anker einer UI-Spalte | Properties bzw. Spalten der Entität | ja |
+
+* Felder aus Komponenten (z. B. `starts_at`) und Verknüpfungen stehen mit in der Auswahl.
+* Key/Display Property richten sich nach „Entity Set“ und passen sich an, sobald es geändert wird.
+* Ohne Auswahl bleiben Namen, die erst angelegt werden (Relationen, Komponentenrollen), und Abschnitts-IDs
+  (Hidden Facets, Anker eigener UI-Abschnitte).
+
 ### Suchfeld (`$search`)
 
 Das Suchfeld über Listen und in Wertehilfe-Dialogen durchsucht ohne weitere Angabe alle eigenen

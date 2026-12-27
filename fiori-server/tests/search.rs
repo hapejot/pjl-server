@@ -360,3 +360,76 @@ async fn metadata_announces_where_search_is_available() {
     assert!(!search_supported("Note/secret_name"));
     assert!(search_supported("Task/project_ID"));
 }
+
+/// `$select` ueber HTTP, in der Liste und in `$expand`.
+#[tokio::test]
+async fn select_star_returns_all_fields_and_unknown_fields_are_rejected() {
+    let state = app().await;
+    let (status, body) = get(&state, "/ProjectSet?$select=*&$search=alpha").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["value"][0]["city"], "Köln");
+    assert!(body["value"][0].get("*").is_none(), "{body}");
+
+    for uri in [
+        "/ProjectSet?$select=name,gibtsnicht",
+        "/ProjectSet?$expand=_Tasks($select=gibtsnicht)",
+    ] {
+        let (status, body) = get(&state, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body.contains("gibtsnicht"), "{body}");
+    }
+}
+
+/// `$select` beim Lesen eines einzelnen Satzes, direkt und ueber eine Navigation.
+#[tokio::test]
+async fn select_limits_a_single_record() {
+    let state = app().await;
+    let single = format!("/ProjectSet(ID={PROJECT},IsActiveEntity=true)");
+    let read = async |uri: String| -> Value {
+        let (status, body) = get(&state, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        serde_json::from_str(&body).unwrap()
+    };
+
+    let project = read(format!("{single}?$select=name")).await;
+    assert_eq!(project["name"], "Alpha Portal");
+    assert_eq!(project["ID"], PROJECT);
+    assert_eq!(project["IsActiveEntity"], true);
+    assert!(project["@odata.context"].is_string());
+    for hidden in ["city", "size", "_Tasks"] {
+        assert!(project.get(hidden).is_none(), "{hidden}: {project}");
+    }
+
+    for options in ["", "?$select=*"] {
+        let project = read(format!("{single}{options}")).await;
+        assert_eq!(project["city"], "Köln", "{options}");
+        assert!(project.get("*").is_none());
+    }
+
+    // Eine Navigation erscheint nur mit `$expand`.
+    let project = read(format!("{single}?$select=name,_Tasks")).await;
+    assert!(project.get("_Tasks").is_none(), "{project}");
+    let project = read(format!("{single}?$select=name&$expand=_Tasks($count=true)")).await;
+    assert_eq!(project["_Tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(project["_Tasks@odata.count"], 2);
+    assert!(project.get("city").is_none(), "{project}");
+
+    // Der Fremdschluessel ist nicht ausgewaehlt, die Zuordnung wird trotzdem geprueft.
+    let tasks = read(format!("{single}/_Tasks?$select=name")).await;
+    let task = tasks["value"][0]["ID"].as_str().unwrap().to_string();
+    let uri = format!("{single}/_Tasks(ID={task},IsActiveEntity=true)?$select=name");
+    let task = read(uri).await;
+    assert!(task["name"].is_string());
+    assert!(task.get("project_ID").is_none(), "{task}");
+    let project = read(format!(
+        "/TaskSet(ID={},IsActiveEntity=true)/project?$select=city",
+        task["ID"].as_str().unwrap()
+    ))
+    .await;
+    assert_eq!(project["city"], "Köln");
+    assert!(project.get("name").is_none(), "{project}");
+
+    let (status, body) = get(&state, &format!("{single}?$select=gibtsnicht")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}

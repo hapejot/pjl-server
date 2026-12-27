@@ -42,10 +42,7 @@ services:
       - "5001:5432"
 
   runtime:
-    build:
-      context: ..
-      dockerfile: video-store/Dockerfile
-      target: run
+    image: docker.io/hapejot/pjl-runtime
     depends_on:
       db:
         condition: service_healthy

@@ -298,6 +298,52 @@ async fn nested_expand_is_applied_recursively() {
     }
 }
 
+/// `$select` in `$expand` laesst nur die genannten Felder, Schluessel und
+/// verschachtelten Navigationen uebrig.
+#[tokio::test]
+async fn nested_select_limits_embedded_fields() {
+    let store = seeded().await;
+    let query = |nav: &str, fields: &[&str]| {
+        let mut query = ODataQuery::new().expand(nav);
+        query.expand[0].nested_query.select = fields.iter().map(|f| f.to_string()).collect();
+        query
+    };
+
+    // Weder Fremdschluessel noch Sortierfeld sind ausgewaehlt, beide wirken trotzdem.
+    let mut items = query("_Items", &["Qty"]);
+    let nested = &mut items.expand[0].nested_query;
+    nested.orderby = ODataQuery::new()
+        .order_by("Material", SortDirection::Desc)
+        .orderby;
+    nested.expand = ODataQuery::new().expand("Order").expand;
+    let row = store.read_entity(ORDERS, &active(1), &items).await.unwrap();
+    let embedded = row["_Items"].as_array().unwrap();
+    assert_eq!(embedded.len(), 2);
+    assert_eq!(embedded[0]["ID"], json!(uuid(11)));
+    assert_eq!(embedded[0]["IsActiveEntity"], json!(true));
+    assert_eq!(embedded[0]["Qty"], json!(1));
+    assert_eq!(embedded[0]["Order"]["Status"], json!("New"));
+    for hidden in ["Material", "Order_ID"] {
+        assert!(embedded[0].get(hidden).is_none(), "{hidden}");
+    }
+
+    let customer = async |fields: &[&str]| {
+        store
+            .read_entity(ORDERS, &active(1), &query("Customer", fields))
+            .await
+            .map(|row| row["Customer"].clone())
+    };
+    assert!(customer(&["ID"]).await.unwrap().get("Name").is_none());
+    for fields in [&["Name"][..], &["*"], &[]] {
+        assert_eq!(
+            customer(fields).await.unwrap()["Name"],
+            json!("Mueller GmbH"),
+            "{fields:?}"
+        );
+    }
+    assert!(customer(&["GibtsNicht"]).await.is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Schema-Durchsetzung
 // ---------------------------------------------------------------------------

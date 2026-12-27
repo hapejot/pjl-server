@@ -280,6 +280,14 @@ async fn search_and_filter_work_inside_expand() {
     assert_eq!(tasks(&body["value"][0]), ["Test"]);
     assert!(tasks(&body["value"][1]).is_empty());
 
+    let nested = "$select=ID;$expand=project($select=name)";
+    let (_, body) = get(&state, &format!("{single}?$expand=_Tasks({nested})")).await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    let task = &body["_Tasks"][0];
+    assert!(task.get("name").is_none(), "{task}");
+    assert_eq!(task["project"]["name"], "Alpha Portal");
+    assert!(task["project"].get("city").is_none(), "{task}");
+
     let nested = "$count=true;$top=1;$orderby=name;$expand=project($expand=_Tasks($search=test))";
     let (status, body) = get(&state, &format!("{single}?$expand=_Tasks({nested})")).await;
     assert_eq!(status, StatusCode::OK, "{body}");

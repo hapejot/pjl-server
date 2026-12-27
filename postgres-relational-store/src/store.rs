@@ -765,7 +765,7 @@ impl PostgresStore {
     /// Ausserdem wirkt `$filter`, auch in der Form, in die der Server `$search`
     /// uebersetzt; passt das Ziel einer ToOne-Navigation nicht, ist sie null. Bei
     /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip`, `$top` und
-    /// `$count` je Elternsatz.
+    /// `$count` je Elternsatz. `$select` bestimmt die eingebetteten Felder.
     async fn expand_association(
         &self,
         conn: &impl GenericClient,
@@ -777,6 +777,7 @@ impl PostgresStore {
         let target = schema
             .set(&assoc.target_set)
             .map_err(|e| StoreError::Metadata(e.to_string()))?;
+        let projection = data_store::query::ExpandProjection::new(target, nested)?;
 
         match assoc.cardinality {
             Cardinality::ToOne => {
@@ -815,7 +816,7 @@ impl PostgresStore {
                 }
                 let by_id: HashMap<String, Value> = found
                     .iter()
-                    .map(|r| (r.id().to_string(), r.core_json()))
+                    .map(|r| (r.id().to_string(), projection.embed(r)))
                     .collect();
                 for row in rows.iter_mut() {
                     let value = row
@@ -857,7 +858,10 @@ impl PostgresStore {
                     if let Some(parent) =
                         record.get(fk).and_then(|v| v.as_str().map(str::to_string))
                     {
-                        grouped.entry(parent).or_default().push(record.core_json());
+                        grouped
+                            .entry(parent)
+                            .or_default()
+                            .push(projection.embed(record));
                     }
                 }
                 for row in rows.iter_mut() {

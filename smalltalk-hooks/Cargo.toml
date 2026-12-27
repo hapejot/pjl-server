@@ -6,6 +6,7 @@ description = "Smalltalk entity classes and methods as server hooks."
 
 [dependencies]
 anyhow = "1"
+file-repo = { version = "0.1.0", path = "../file-repo" }
 notify = "8"
 percent-encoding = "2"
 serde = "1"

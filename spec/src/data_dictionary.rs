@@ -740,6 +740,35 @@ impl DataDictionary {
         Ok(())
     }
 
+    /// Prueft die Bedingungen der Aktionen: eigenes Feld und Wert vom passenden Typ.
+    pub fn validate_action_conditions(&self) -> Result<(), String> {
+        for entity in &self.entities {
+            for action in &entity.actions {
+                let Some(condition) = &action.available_if else {
+                    continue;
+                };
+                let matches = match entity.field_by_name(&condition.field) {
+                    Some(FieldSpec::Atom { edm_type, .. }) => match edm_type.as_str() {
+                        "Edm.Boolean" => condition.equals.is_boolean(),
+                        "Edm.String" => condition.equals.is_string(),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !matches {
+                    return Err(format!(
+                        "{}.{}: available_if braucht ein eigenes Feld vom Typ Edm.Boolean oder Edm.String und einen passenden Wert ('{}' = {})",
+                        entity.name(),
+                        action.name,
+                        condition.field,
+                        condition.equals
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Festwertlisten pruefen (siehe [`value_list::validate`]).
     pub fn validate_value_lists(&self) -> Result<(), String> {
         value_list::validate(&self.value_lists)
@@ -1321,3 +1350,6 @@ mod primary_key_tests;
 
 #[cfg(test)]
 mod code_key_tests;
+
+#[cfg(test)]
+mod action_condition_tests;

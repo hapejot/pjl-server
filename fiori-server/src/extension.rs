@@ -199,6 +199,36 @@ pub struct Availability {
     pub equals: Value,
 }
 
+impl From<&spec::ActionCondition> for Availability {
+    fn from(condition: &spec::ActionCondition) -> Self {
+        Self {
+            property: condition.field.clone(),
+            equals: condition.equals.clone(),
+        }
+    }
+}
+
+/// Lehnt eine Skript-Aktion ab, deren Bedingung der Datensatz nicht erfuellt. Die
+/// Oberflaeche blendet nur den Button aus, die Schnittstelle bleibt aufrufbar.
+pub(crate) fn ensure_available(
+    entity: &spec::EntitySpec,
+    action: &str,
+    record: &Value,
+) -> Result<(), ActionError> {
+    let Some(action) = entity.actions().iter().find(|a| a.name == action) else {
+        return Ok(());
+    };
+    match &action.available_if {
+        Some(condition) if record[&condition.field] != condition.equals => {
+            Err(ActionError::Failed(format!(
+                "'{}' ist nur moeglich, wenn {} = {} ist",
+                action.label, condition.field, condition.equals
+            )))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Aktion als Button im Object-Page-Header (`UI.Identification`, `DataFieldForAction`).
 #[derive(Clone)]
 pub struct HeaderButton {

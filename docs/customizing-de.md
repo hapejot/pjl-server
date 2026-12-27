@@ -393,6 +393,16 @@ fn action_starten(ctx) {
 ```
 
 `list` zeigt den Button in der Listentabelle, `header` auf der Object Page.
+
+Mit `available_if` gibt es die Aktion nur, wenn ein eigenes Feld (`Edm.Boolean` oder `Edm.String`)
+den angegebenen Wert hat. Die Object Page blendet den Button sonst aus, ein Aufruf der
+Schnittstelle endet mit Status 400:
+
+```json
+{ "name": "convert", "label": "Konvertieren", "header": true,
+  "available_if": { "field": "is_streamable", "equals": false } }
+```
+
 Der OData-Aufruf ist `POST /Service/<Entity>Set(<Schlüssel>)/Service.starten`
 mit leerem JSON-Objekt. `ctx.record` enthält den gelesenen Satz, `ctx.patch` die
 zu ändernden Felder. Die Funktion muss `ctx` mit einem nichtleeren Patch
@@ -419,7 +429,7 @@ Der Server prüft beim Start Aktionsnamen und Skriptfunktionen. Gibt es für ein
 Set ein Skript, muss es alle Aktionen des Sets enthalten; jede Aktion muss in
 genau einem Skript implementiert sein. Änderungen an der
 DDIC erfordern einen Neustart, Änderungen an Skripten werden wie bei Hooks
-nachgeladen. Fehlt eine Funktion nach dem Nachladen, schlägt ihr Aufruf fehl.
+nachgeladen, außer bei einem Modell aus einem ZIP. Fehlt eine Funktion nach dem Nachladen, schlägt ihr Aufruf fehl.
 Im Designer bleiben die Definitionen erhalten, werden aber noch nicht über
 eigene Designer-Felder gepflegt.
 

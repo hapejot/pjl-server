@@ -41,9 +41,10 @@ pub use app::{App, AppUi, ControllerExtension};
 pub use component::{ComponentKind, ComponentSpec, ComponentUse, TimeUnit};
 pub use data_dictionary::DataDictionary;
 pub use entity_spec::{
-    AtomValueList, ConstantFilter, DisplayFormat, EntitySpec, EntityUi, FacetSectionSpec,
-    FacetSpec, FieldSpec, FieldUi, FilterDefault, ID_SUFFIX, ListColumn, ListView, MeasureKind,
-    Priority, TableFacetSpec, UiListColumn, UiListTemplate, UiSection, ValueListFilter,
+    ActionCondition, AtomValueList, ConstantFilter, DisplayFormat, EntitySpec, EntityUi,
+    FacetSectionSpec, FacetSpec, FieldSpec, FieldUi, FilterDefault, ID_SUFFIX, ListColumn,
+    ListView, MeasureKind, Priority, TableFacetSpec, UiListColumn, UiListTemplate, UiSection,
+    ValueListFilter,
 };
 pub use package::Package;
 pub use relationship::{Condition, ConditionalRef, Relationship, Side, ValueListSource};

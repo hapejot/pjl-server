@@ -243,3 +243,56 @@ async fn action_on_navigation_uses_the_linked_child() {
         "started"
     );
 }
+
+#[tokio::test]
+async fn unavailable_action_is_hidden_and_rejected() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Order.rhai"),
+        "fn action_start(ctx) { ctx.patch.status = \"started\"; ctx } fn action_bad(ctx) { ctx }",
+    )
+    .unwrap();
+    let mut model = serde_json::to_value(dictionary()).unwrap();
+    model["entities"][0]["actions"][0]["available_if"] =
+        json!({"field": "status", "equals": "planned"});
+    let ddic: DataDictionary = serde_json::from_value(model).unwrap();
+    let extension = ScriptExtension::new(ScriptHooks::load(dir.path()).unwrap())
+        .with_actions(&ddic)
+        .unwrap();
+    let mut active = ddic.clone();
+    active.activate();
+    let schema = spec_schema::schema_from_ddic(&active).unwrap();
+    let store = Arc::new(
+        RelationalStore::open_in_memory(Arc::new(StaticSchema::new(schema)))
+            .await
+            .unwrap(),
+    );
+    let created = store
+        .create_entity(
+            "OrderSet",
+            &json!({"name": "A", "status": "planned", "IsActiveEntity": true}),
+        )
+        .await
+        .unwrap();
+    let state = AppState::new(
+        store,
+        Arc::new(ServerConfig::defaults(ServerMode::Runtime)),
+        ddic,
+    )
+    .with_extensions(vec![Arc::new(extension)]);
+
+    let (_, metadata) = request(&state, Method::GET, "/$metadata", json!({})).await;
+    assert!(
+        metadata.contains("<Ne><Path>status</Path><String>planned</String></Ne>"),
+        "{metadata}"
+    );
+    let uri = format!(
+        "/OrderSet(ID={},IsActiveEntity=true)/Service.start",
+        created.id()
+    );
+    let (status, body) = request(&state, Method::POST, &uri, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = request(&state, Method::POST, &uri, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("ist nur moeglich, wenn status"), "{body}");
+}

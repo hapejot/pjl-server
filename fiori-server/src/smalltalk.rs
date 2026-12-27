@@ -348,7 +348,7 @@ impl SmalltalkExtension {
                     header: action.header.then(|| HeaderButton {
                         text: action.label.clone(),
                     }),
-                    available_if: None,
+                    available_if: action.available_if.as_ref().map(Into::into),
                 });
             }
         }
@@ -392,6 +392,7 @@ impl ActionHandler for SmalltalkAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
+        crate::extension::ensure_available(entity, &self.name, &record)?;
         let access = StoreAccess::new(state.store.clone(), ddic.clone());
         let patch = run_script(access, || {
             self.hooks

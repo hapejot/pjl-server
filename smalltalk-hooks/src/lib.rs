@@ -1,10 +1,11 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, RwLock},
 };
 
+use file_repo::{DirRepository, FileRepository};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use st::{
     Interpreter, InterpreterError,
@@ -452,7 +453,8 @@ struct Inner {
     runtime: RwLock<Arc<Runtime>>,
     scripts: RwLock<BTreeMap<String, String>>,
     errors: RwLock<BTreeMap<String, String>>,
-    dir: RwLock<PathBuf>,
+    /// Quelle der Skripte (Verzeichnis oder ZIP).
+    repo: Arc<dyn FileRepository>,
     /// Feldnamen je Entitaet, aus denen die Zugriffsmethoden entstehen.
     fields: RwLock<BTreeMap<String, Vec<String>>>,
     /// Ereignismethoden, die ein Skript selbst definiert oder von einer eigenen Oberklasse
@@ -521,15 +523,7 @@ pub struct SmalltalkHooks {
 impl SmalltalkHooks {
     pub fn load(dir: impl AsRef<Path>) -> anyhow::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        let inner = Arc::new(Inner {
-            runtime: RwLock::new(Arc::new(Runtime::build()?)),
-            scripts: RwLock::new(BTreeMap::new()),
-            errors: RwLock::new(BTreeMap::new()),
-            dir: RwLock::new(dir.clone()),
-            fields: RwLock::new(BTreeMap::new()),
-            handlers: RwLock::new(BTreeMap::new()),
-        });
-        inner.reload()?;
+        let inner = Inner::load(Arc::new(DirRepository::new(&dir)))?;
         let watcher_inner = inner.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let mut watcher =
@@ -558,6 +552,15 @@ impl SmalltalkHooks {
         Ok(Self {
             inner,
             _watcher: Some(watcher),
+        })
+    }
+
+    /// Laedt Skripte aus einer beliebigen Quelle, z. B. einem ZIP. Ohne Beobachtung:
+    /// Aenderungen wirken nur ueber `reload()`.
+    pub fn load_from(repo: Arc<dyn FileRepository>) -> anyhow::Result<Self> {
+        Ok(Self {
+            inner: Inner::load(repo)?,
+            _watcher: None,
         })
     }
 
@@ -1208,12 +1211,25 @@ fn replaces_builtin(interpreter: &Interpreter, name: &str, source: &str) -> Opti
 }
 
 impl Inner {
+    fn load(repo: Arc<dyn FileRepository>) -> anyhow::Result<Arc<Self>> {
+        let inner = Arc::new(Self {
+            runtime: RwLock::new(Arc::new(Runtime::build()?)),
+            scripts: RwLock::new(BTreeMap::new()),
+            errors: RwLock::new(BTreeMap::new()),
+            repo,
+            fields: RwLock::new(BTreeMap::new()),
+            handlers: RwLock::new(BTreeMap::new()),
+        });
+        inner.reload()?;
+        Ok(inner)
+    }
+
     /// Liefert die Meldungen zu unzulaessigen Skriptnamen; alle Fehler stehen im Status.
     fn reload(&self) -> anyhow::Result<Vec<String>> {
-        let dir = self.dir.read().unwrap().clone();
-        let names = std::fs::read_dir(&dir)?
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.file_name().into_string().ok())
+        let names = self
+            .repo
+            .list("")?
+            .into_iter()
             .filter(|name| name.ends_with(".st"))
             .collect::<BTreeSet<_>>();
 
@@ -1221,12 +1237,19 @@ impl Inner {
         let mut errors = BTreeMap::new();
         for name in names {
             let entity = stem(&name).unwrap_or(&name);
-            match std::fs::read_to_string(dir.join(&name)) {
+            let source = self
+                .repo
+                .read(&name)
+                .map_err(|error| error.to_string())
+                .and_then(|data| {
+                    String::from_utf8(data.to_vec()).map_err(|error| error.to_string())
+                });
+            match source {
                 Ok(source) => {
                     sources.insert(entity.to_string(), source);
                 }
                 Err(error) => {
-                    errors.insert(name, error.to_string());
+                    errors.insert(name, error);
                 }
             }
         }

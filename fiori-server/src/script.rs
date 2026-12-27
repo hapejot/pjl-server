@@ -308,7 +308,7 @@ impl ScriptExtension {
                     header: action.header.then(|| HeaderButton {
                         text: action.label.clone(),
                     }),
-                    available_if: None,
+                    available_if: action.available_if.as_ref().map(Into::into),
                 });
             }
         }
@@ -351,6 +351,7 @@ impl ActionHandler for ScriptAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|e| ActionError::Failed(e.to_string()))?;
+        crate::extension::ensure_available(entity, &self.name, &record)?;
         let patch = self
             .hooks
             .action(script_entity(&self.set), &self.name, record)

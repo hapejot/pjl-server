@@ -602,6 +602,19 @@ pub struct EntityAction {
     /// Aktion im Kopf der Object Page anzeigen.
     #[serde(default)]
     pub header: bool,
+    /// Aktion nur anbieten und ausfuehren, wenn das Feld den Wert hat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_if: Option<ActionCondition>,
+}
+
+/// Bedingung `<field> == <equals>` am Datensatz der Aktion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActionCondition {
+    /// Eigenes Feld vom Typ `Edm.Boolean` oder `Edm.String`.
+    pub field: String,
+    /// `true`, `false` oder ein Text, passend zum Typ des Feldes.
+    pub equals: serde_json::Value,
 }
 
 /// Einstellungen fuer eine Object-Page-Facette, identifiziert ueber `facet`.

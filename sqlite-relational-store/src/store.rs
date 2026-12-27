@@ -1003,17 +1003,18 @@ impl DataStore for RelationalStore {
         let mut sql = Translator::new(set, self.dialect())
             .with_schema(&schema)
             .shadow_drafts();
-        for s in query.select.iter() {
-            sql = sql.select(s);
+        let columns = data_store::query::select_columns(set, query)?;
+        for column in columns.iter() {
+            sql = sql.select(column);
         }
         sql = sql.select_record_keys();
         // Fremdschluessel fuer $expand mitlesen, auch wenn $select sie nicht nennt.
-        let helper_cols: Vec<String> = if query.select.is_empty() {
+        let helper_cols: Vec<String> = if columns.is_empty() {
             vec![]
         } else {
             data_store::query::expand_key_columns(set, query)
                 .into_iter()
-                .filter(|c| !query.select.contains(c))
+                .filter(|c| !columns.contains(c))
                 .collect()
         };
         for c in helper_cols.iter() {
@@ -1038,11 +1039,6 @@ impl DataStore for RelationalStore {
             &paging_clause(self.dialect(), query),
         )?;
 
-        for record in records.iter_mut() {
-            for s in query.select.iter() {
-                record.touch(s);
-            }
-        }
         self.expand_rows(&conn, set, &mut records, query, false)?;
         for record in records.iter_mut() {
             for c in helper_cols.iter() {

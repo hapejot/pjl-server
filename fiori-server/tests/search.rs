@@ -360,3 +360,23 @@ async fn metadata_announces_where_search_is_available() {
     assert!(!search_supported("Note/secret_name"));
     assert!(search_supported("Task/project_ID"));
 }
+
+/// `$select` ueber HTTP, in der Liste und in `$expand`.
+#[tokio::test]
+async fn select_star_returns_all_fields_and_unknown_fields_are_rejected() {
+    let state = app().await;
+    let (status, body) = get(&state, "/ProjectSet?$select=*&$search=alpha").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["value"][0]["city"], "Köln");
+    assert!(body["value"][0].get("*").is_none(), "{body}");
+
+    for uri in [
+        "/ProjectSet?$select=name,gibtsnicht",
+        "/ProjectSet?$expand=_Tasks($select=gibtsnicht)",
+    ] {
+        let (status, body) = get(&state, uri).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}: {body}");
+        assert!(body.contains("gibtsnicht"), "{body}");
+    }
+}

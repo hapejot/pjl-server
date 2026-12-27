@@ -344,6 +344,56 @@ async fn nested_select_limits_embedded_fields() {
     assert!(customer(&["GibtsNicht"]).await.is_err());
 }
 
+/// `$select` in der Liste: `*` sind alle Felder, Navigationen erscheinen nur mit
+/// `$expand`, ein unbekanntes Feld ist ein Fehler statt eines Platzhalters.
+#[tokio::test]
+async fn select_returns_only_existing_fields() {
+    let store = seeded().await;
+    let select = async |fields: &[&str], expand: Option<&str>| {
+        let mut query = ODataQuery::new();
+        query.select = fields.iter().map(|f| f.to_string()).collect();
+        if let Some(nav) = expand {
+            query = query.expand(nav);
+        }
+        let rows = store.get_collection(ORDERS, &query).await?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id(), uuid(1).into());
+        assert!(rows[0].is_active_entity());
+        Ok::<_, data_store::StoreError>(json!(rows[0]))
+    };
+
+    let row = select(&["Status"], None).await.unwrap();
+    assert_eq!(row["Status"], json!("New"));
+    assert!(row.get("Amount").is_none(), "{row}");
+
+    for fields in [&["*"][..], &["Status", "*"], &[]] {
+        let row = select(fields, None).await.unwrap();
+        assert_eq!(row["Amount"], json!(150), "{fields:?}");
+        assert_eq!(row["Status"], json!("New"), "{fields:?}");
+        assert!(row.get("*").is_none(), "{fields:?}");
+    }
+
+    let row = select(&["_Items", "Customer"], None).await.unwrap();
+    for absent in ["_Items", "Customer", "Customer_ID", "Amount"] {
+        assert!(row.get(absent).is_none(), "{absent}: {row}");
+    }
+    let row = select(&["Status", "Customer"], Some("Customer"))
+        .await
+        .unwrap();
+    assert_eq!(row["Customer"]["Name"], json!("Mueller GmbH"));
+    assert!(row.get("Customer_ID").is_none(), "{row}");
+
+    // Eigenschaften des Draft-Modells sind gueltig, auch ohne eigene Spalte.
+    let draft_fields = ["DraftMessages", "DraftAdministrativeData", "SiblingEntity"];
+    let row = select(&draft_fields, None).await.unwrap();
+    assert!(row.get("Amount").is_none(), "{row}");
+
+    assert!(matches!(
+        select(&["Status", "GibtsNicht"], None).await,
+        Err(data_store::StoreError::PropertyNotFound(_))
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // Schema-Durchsetzung
 // ---------------------------------------------------------------------------

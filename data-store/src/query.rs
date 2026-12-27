@@ -27,6 +27,60 @@ pub fn expand_key_columns(set: &EntitySet, query: &ODataQuery) -> Vec<String> {
         .collect()
 }
 
+/// Schluessel und Draft-Flags; sie stehen immer in der Antwort.
+const RECORD_FIELDS: [&str; 4] = ["ID", "IsActiveEntity", "HasActiveEntity", "HasDraftEntity"];
+/// Eigenschaften des Draft-Modells, die nicht als Spalte im Schema stehen.
+const DRAFT_FIELDS: [&str; 4] = [
+    "DraftAdministrativeData",
+    "DraftAdministrativeData_ID",
+    "DraftMessages",
+    "SiblingEntity",
+];
+
+/// Namen aus `$select`, geprueft gegen das Schema. `None` = alle Felder (`$select`
+/// fehlt oder enthaelt `*`). Ein Feld, das `set` nicht kennt, ist ein Fehler.
+fn selected_names<'a>(
+    set: &EntitySet,
+    query: &'a ODataQuery,
+) -> Result<Option<Vec<&'a str>>, StoreError> {
+    if query.select.is_empty() || query.select.iter().any(|s| s.trim() == "*") {
+        return Ok(None);
+    }
+    let mut names = Vec::with_capacity(query.select.len());
+    for path in &query.select {
+        let name = path.split('/').next().unwrap_or(path).trim();
+        let known = set.has_column(name)
+            || set.get_association(name).is_ok()
+            || RECORD_FIELDS.contains(&name)
+            || DRAFT_FIELDS.contains(&name);
+        if !known {
+            return Err(StoreError::PropertyNotFound(format!("{}.{name}", set.name)));
+        }
+        names.push(name);
+    }
+    Ok(Some(names))
+}
+
+/// Tabellenspalten fuer `$select` in der Hauptliste, ohne Navigationen. Leer =
+/// alle Spalten. Schluessel und Draft-Verwaltung ergaenzt der Store.
+pub fn select_columns(set: &EntitySet, query: &ODataQuery) -> Result<Vec<String>, StoreError> {
+    let Some(names) = selected_names(set, query)? else {
+        return Ok(vec![]);
+    };
+    // `ID` immer: sonst hiesse eine Auswahl nur aus Navigationen "alle Spalten".
+    let mut columns = vec!["ID".to_string()];
+    for name in names {
+        let is_column = match name {
+            "HasActiveEntity" | "HasDraftEntity" | "DraftMessages" => set.draft_enabled,
+            _ => set.has_column(name),
+        };
+        if is_column && !columns.iter().any(|c| c == name) {
+            columns.push(name.to_string());
+        }
+    }
+    Ok(columns)
+}
+
 /// `$select` innerhalb von `$expand`: welche Felder der eingebetteten Saetze in
 /// die Antwort kommen.
 ///
@@ -35,36 +89,12 @@ pub fn expand_key_columns(set: &EntitySet, query: &ODataQuery) -> Vec<String> {
 pub struct ExpandProjection(Option<HashSet<String>>);
 
 impl ExpandProjection {
-    /// Schluessel und Draft-Flags; sie stehen auch in der Hauptliste immer in der Antwort.
-    const ALWAYS: [&'static str; 4] = ["ID", "IsActiveEntity", "HasActiveEntity", "HasDraftEntity"];
-    /// Eigenschaften des Draft-Modells, die nicht als Spalte im Schema stehen.
-    const VIRTUAL: [&'static str; 4] = [
-        "DraftAdministrativeData",
-        "DraftAdministrativeData_ID",
-        "DraftMessages",
-        "SiblingEntity",
-    ];
-
-    /// Ein Feld, das `set` nicht kennt, ist ein Fehler.
     pub fn new(set: &EntitySet, query: &ODataQuery) -> Result<Self, StoreError> {
-        if query.select.is_empty() || query.select.iter().any(|s| s == "*") {
+        let Some(names) = selected_names(set, query)? else {
             return Ok(Self(None));
-        }
-        let mut keep: HashSet<String> = Self::ALWAYS.map(String::from).into();
-        for path in &query.select {
-            let name = path.split('/').next().unwrap_or(path);
-            let known = set.has_column(name)
-                || set.get_association(name).is_ok()
-                || Self::ALWAYS.contains(&name)
-                || Self::VIRTUAL.contains(&name);
-            if !known {
-                return Err(StoreError::Metadata(format!(
-                    "$select: '{}' hat kein Feld '{name}'",
-                    set.name
-                )));
-            }
-            keep.insert(name.to_string());
-        }
+        };
+        let mut keep: HashSet<String> = RECORD_FIELDS.map(String::from).into();
+        keep.extend(names.into_iter().map(String::from));
         for item in &query.expand {
             keep.insert(format!("{}@odata.count", item.navigation_property));
             keep.insert(item.navigation_property.clone());

@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 use crate::ddic_file;
 
+mod members;
+
 /// Sets, die in `ddic.json` persistiert werden. Alle anderen Sets bleiben im Speicher.
 const PERSISTED: [&str; 27] = [
     "PackageSet",
@@ -97,7 +99,7 @@ impl DdicStore {
             ddic_file::save(&path, &base)?;
         }
         let mut sets = project(&base);
-        link_filter_value_lists(&mut sets)?;
+        link_value_helps(&mut sets)?;
         Ok(Self {
             path,
             inner: Mutex::new(Snapshot {
@@ -161,6 +163,16 @@ impl DdicStore {
         f(&self.inner.lock().expect("ddic lock").sets)
     }
 
+    /// Alle Saetze eines Sets. `EntityMemberSet` wird bei jedem Zugriff aus dem aktuellen
+    /// Stand berechnet.
+    fn records_of(&self, set: &str) -> Result<Vec<DataRecord>, StoreError> {
+        let inner = self.inner.lock().expect("ddic lock");
+        if set == members::SET {
+            return members::records(&inner.base, &inner.sets);
+        }
+        Ok(inner.sets.get(set).cloned().unwrap_or_default())
+    }
+
     /// Schreibt in ein Set. Persistierte Sets werden vorher validiert und
     /// anschliessend atomar in die Datei geschrieben. Scheitert einer dieser
     /// Schritte, bleibt der Speicherstand unveraendert.
@@ -180,7 +192,7 @@ impl DdicStore {
         let mut inner = self.inner.lock().expect("ddic lock");
         let mut next = inner.sets.clone();
         let out = f(&mut next)?;
-        link_filter_value_lists(&mut next)?;
+        link_value_helps(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
             RelationSet::fill_navigation_names(&mut next)?;
             let json = build(&inner.base, &next)?;
@@ -193,40 +205,10 @@ impl DdicStore {
     }
 }
 
-/// Traegt je Filtervorbelegung die Festwertliste ihres Felds ein; danach filtert die Wertehilfe.
-/// Ohne Liste steht dort die Null-UUID, damit keine fremden Werte angeboten werden.
-fn link_filter_value_lists(sets: &mut Sets) -> Result<(), StoreError> {
-    let lists: HashMap<(String, String), String> = sets
-        .get("FieldSet")
-        .into_iter()
-        .flatten()
-        .filter_map(|field| {
-            let field = value_of(field);
-            Some((
-                (
-                    text(&field, "entity_ID")?.to_string(),
-                    text(&field, "name")?.to_string(),
-                ),
-                text(&field, "value_list_ID")?.to_string(),
-            ))
-        })
-        .collect();
-    for record in sets.get_mut("EntityFilterDefaultSet").into_iter().flatten() {
-        let mut value = value_of(record);
-        let key = (
-            text(&value, "entity_ID").unwrap_or_default().to_string(),
-            text(&value, "field").unwrap_or_default().to_string(),
-        );
-        let list = lists
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| Uuid::nil().to_string());
-        if text(&value, "value_list_ID") != Some(list.as_str()) {
-            value["value_list_ID"] = json!(list);
-            *record = DataRecord::from_json(&value)?;
-        }
-    }
-    Ok(())
+/// Berechnete Felder der Wertehilfen nach jeder Aenderung nachfuehren.
+fn link_value_helps(sets: &mut Sets) -> Result<(), StoreError> {
+    members::link_value_lists(sets)?;
+    members::link_owners(sets)
 }
 
 fn save_dictionary(
@@ -2131,7 +2113,7 @@ impl DataStore for DdicStore {
         set: &str,
         query: &ODataQuery,
     ) -> Result<Vec<DataRecord>, StoreError> {
-        let mut records = self.read(|s| s.get(set).cloned().unwrap_or_default());
+        let mut records = self.records_of(set)?;
         apply_query(&mut records, query);
         Ok(records)
     }
@@ -2140,7 +2122,7 @@ impl DataStore for DdicStore {
         let mut q = query.clone();
         q.top = None;
         q.skip = None;
-        let mut records = self.read(|s| s.get(set).cloned().unwrap_or_default());
+        let mut records = self.records_of(set).unwrap_or_default();
         apply_query(&mut records, &q);
         records.len()
     }
@@ -2275,7 +2257,7 @@ impl DataStore for DdicStore {
                 }
             }
         }
-        link_filter_value_lists(&mut next)?;
+        link_value_helps(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
             RelationSet::fill_navigation_names(&mut next)?;
             let json = build(&inner.base, &next)?;
@@ -2755,7 +2737,7 @@ mod tests {
                     );
                     assert!(annotations.contains(set), "{annotations}");
                     assert!(
-                        annotations.contains("ValueListParameterOut"),
+                        annotations.contains("ValueListParameterInOut"),
                         "{annotations}"
                     );
                     assert!(
@@ -3113,8 +3095,8 @@ mod tests {
             .unwrap();
         assert_eq!(defaults[0].get("value"), Some(json!("true")));
         assert_eq!(
-            defaults[0].get("value_list_ID"),
-            Some(json!(Uuid::nil().to_string()))
+            defaults[0].get("value_list"),
+            Some(json!(members::NO_VALUE_LIST))
         );
 
         let entity = defaults[0].get("entity_ID").unwrap();
@@ -3133,7 +3115,13 @@ mod tests {
             .get_collection("EntityFilterDefaultSet", &ODataQuery::new())
             .await
             .unwrap();
-        assert_eq!(defaults[1].get("value_list_ID"), Some(json!(LIST)));
+        // Der Filter der Wertehilfe ist lesbar und trifft die Werte dieser Liste.
+        assert_eq!(defaults[1].get("value_list"), Some(json!("Status")));
+        let values = store
+            .get_collection("ValueSet", &ODataQuery::new())
+            .await
+            .unwrap();
+        assert_eq!(values[0].get("list_name"), Some(json!("Status")));
         let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             disk["entities"][0]["filter_defaults"],

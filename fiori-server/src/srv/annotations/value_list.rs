@@ -7,6 +7,8 @@ pub(crate) fn is_searchable_set(ddic: &DataDictionary, set_name: &str) -> bool {
         .is_some_and(|entity| !entity.searchable_fields().is_empty())
 }
 
+/// Der Parameter des Felds ist `InOut`: UI5 (`ValueListHelper._enrichPath`) erkennt `Out` nur bei
+/// nicht nullable Eigenschaften als Schluessel und prueft Getipptes sonst gegen `ID`.
 pub(crate) fn annotations_for_atom_value_list(
     ddic: &DataDictionary,
     name: &str,
@@ -22,7 +24,7 @@ pub(crate) fn annotations_for_atom_value_list(
             *prefer_dialog,
             Collection::new()
                 .add_record(
-                    Record::new("Common.ValueListParameterOut")
+                    Record::new("Common.ValueListParameterInOut")
                         .add(PropertyValue::new("LocalDataProperty").property_path(name))
                         .add(PropertyValue::new("ValueListProperty").string("value")),
                 )
@@ -45,7 +47,7 @@ pub(crate) fn annotations_for_atom_value_list(
             prefer_dialog,
         } => {
             let mut parameters = Collection::new().add_record(
-                Record::new("Common.ValueListParameterOut")
+                Record::new("Common.ValueListParameterInOut")
                     .add(PropertyValue::new("LocalDataProperty").property_path(name))
                     .add(PropertyValue::new("ValueListProperty").string(key_property)),
             );

@@ -537,9 +537,65 @@ fn designer_filter_default_offers_fields_of_its_entity_and_values_of_their_list(
         serde_json::to_string(&annotations).unwrap()
     };
     let field = value_help("field");
-    assert!(field.contains("FieldSet"), "{field}");
+    assert!(field.contains("EntityMemberSet"), "{field}");
     assert!(field.contains("entity_ID"), "{field}");
+    // Nur mit `InOut` prueft UI5 einen getippten Feldnamen gegen `name` statt gegen `ID`.
+    assert!(field.contains("ValueListParameterInOut"), "{field}");
     let value = value_help("value");
     assert!(value.contains("ValueSet"), "{value}");
-    assert!(value.contains("value_list_ID"), "{value}");
+    assert!(value.contains("\"value_list\""), "{value}");
+    assert!(value.contains("list_name"), "{value}");
+}
+
+/// Jede Feldauswahl im Designer verweist auf Properties, die es wirklich gibt.
+#[test]
+fn designer_member_value_helps_use_existing_properties() {
+    let mut ddic = DataDictionary::new();
+    ddic.activate();
+    let members = ddic.active_entity("EntityMember").unwrap();
+    let mut count = 0;
+    for entity in ddic.active_entities() {
+        for field in entity.fields() {
+            let FieldSpec::Atom {
+                name,
+                value_list:
+                    Some(AtomValueList::EntityRef {
+                        entity_set,
+                        filters,
+                        constant_filters,
+                        prefer_dialog,
+                        ..
+                    }),
+                ..
+            } = field
+            else {
+                continue;
+            };
+            if entity_set != "EntityMemberSet" {
+                continue;
+            }
+            count += 1;
+            assert_eq!(constant_filters.len(), 1);
+            // Der Dialog zeigt seine Filter an: keine GUIDs.
+            if *prefer_dialog {
+                assert!(
+                    filters
+                        .iter()
+                        .all(|f| !f.target_property().ends_with("_ID"))
+                );
+            }
+            for filter in filters {
+                assert!(members.field_by_name(filter.target_property()).is_some());
+                let local = filter.local_property();
+                let exists = local == "ID"
+                    || entity.field_by_name(local).is_some()
+                    || entity.fields().any(|f| {
+                        f.lookup_entity()
+                            .is_some_and(|target| ddic.fk_column(target, f.name()) == local)
+                    });
+                assert!(exists, "{}.{name}: {local} fehlt", entity.name());
+            }
+        }
+    }
+    assert_eq!(count, 15);
 }

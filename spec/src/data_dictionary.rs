@@ -259,7 +259,10 @@ impl DataDictionary {
             .without_audit();
         // Die Wertehilfe zeigt nur die Festwerte des gewaehlten Felds. Dessen Liste traegt der
         // Designer-Store in `value_list_ID` ein; nach Aenderung von `field` laedt FE sie nach.
-        let mut default_field = FieldSpec::atom("field", "Field", "Edm.String");
+        // `field` waehlt aus den Feldern derselben Entitaet: ein Tippfehler liesse die Liste leer.
+        let mut default_field = FieldSpec::atom("field", "Field", "Edm.String").with_value_list(
+            AtomValueList::from_siblings("FieldSet", "entity_ID", "name", Some("label")),
+        );
         if let FieldSpec::Atom { side_effects, .. } = &mut default_field {
             side_effects.push("value_list_ID".into());
         }

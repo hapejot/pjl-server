@@ -109,7 +109,8 @@ automatisch ausgeblendet.
   Feld mit Festwertliste steht hier der **Code** des Eintrags; der Server übersetzt ihn in den Schlüssel.
 * Unbekannte Felder und Codes sowie unpassende Typen verhindern das Speichern und den Start mit einer Meldung.
 * Je Feld ist ein Wert möglich. Verknüpfungen auf andere Entitäten lassen sich nicht vorbelegen.
-* Im Designer („Filter Defaults“) bietet „Value“ die Werte der Festwertliste des gewählten Felds an.
+* Im Designer („Filter Defaults“) wählt man „Field“ aus den Feldern der Entität. „Value“ bietet dann die Werte
+  der Festwertliste dieses Felds an. Hat das Feld keine, bleibt die Auswahl leer und der Wert wird eingetippt.
 
 ### Suchfeld (`$search`)
 

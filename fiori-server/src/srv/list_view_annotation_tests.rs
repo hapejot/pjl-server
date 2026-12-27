@@ -525,3 +525,21 @@ fn designer_relation_page_starts_with_both_entities_and_shows_every_field() {
         );
     }
 }
+
+#[test]
+fn designer_filter_default_offers_fields_of_its_entity_and_values_of_their_list() {
+    let mut ddic = DataDictionary::new();
+    ddic.activate();
+    let entity = ddic.active_entity("EntityFilterDefault").unwrap();
+    let value_help = |field: &str| {
+        let annotations =
+            Annotations::from_field(&ddic, entity.name(), entity.field_by_name(field).unwrap());
+        serde_json::to_string(&annotations).unwrap()
+    };
+    let field = value_help("field");
+    assert!(field.contains("FieldSet"), "{field}");
+    assert!(field.contains("entity_ID"), "{field}");
+    let value = value_help("value");
+    assert!(value.contains("ValueSet"), "{value}");
+    assert!(value.contains("value_list_ID"), "{value}");
+}

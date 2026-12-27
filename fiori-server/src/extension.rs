@@ -318,15 +318,25 @@ pub fn hidden_fields(extensions: &[Arc<dyn Extension>], entity: &str) -> Vec<Str
 
 /// `sap.ui5/extends`-Block des Manifests fuer die Controller-Erweiterungen aller Erweiterungen.
 pub fn controller_extensions_manifest(extensions: &[Arc<dyn Extension>]) -> Value {
-    let mut map = serde_json::Map::new();
+    let mut controllers = std::collections::BTreeMap::<String, Vec<String>>::new();
     for ext in extensions {
         for (target, controller) in ext.controller_extensions() {
-            map.insert(target, json!({ "controllerName": controller }));
+            controllers.entry(target).or_default().push(controller);
         }
     }
-    if map.is_empty() {
+    if controllers.is_empty() {
         json!({})
     } else {
+        let map: serde_json::Map<_, _> = controllers
+            .into_iter()
+            .map(|(target, names)| {
+                let value = match names.as_slice() {
+                    [name] => json!({ "controllerName": name }),
+                    _ => json!({ "controllerNames": names }),
+                };
+                (target, value)
+            })
+            .collect();
         json!({ "extensions": { "sap.ui.controllerExtensions": map } })
     }
 }

@@ -447,6 +447,8 @@ fn load_dictionary(
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Suchfelder: {e}", file.label))?;
     ddic.validate_action_conditions()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Aktion: {e}", file.label))?;
+    ddic.facet_searches()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltige Facettensuche: {e}", file.label))?;
     info!(
         "dictionary '{}': {} entities, {} apps",
         file.label,

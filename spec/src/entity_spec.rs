@@ -168,6 +168,60 @@ pub struct EntityUi {
     /// Zusaetzliche Listenansichten mit eigenem Fragment (z. B. eine Suchseite als Tab).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) list_templates: Vec<UiListTemplate>,
+    /// Facettensuchen, je eine als Tab der Liste.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) facet_search: Vec<FacetSearch>,
+}
+
+/// Suche ueber eine Zuordnung, z. B. Videos nach Tags: Der Tab zeigt die zugeordneten Saetze mit
+/// Trefferzahl. Mehrere gewaehlte Eintraege gelten zusammen (UND).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FacetSearch {
+    /// Schluessel des Tabs.
+    pub key: String,
+    /// Beschriftung des Tabs.
+    pub label: String,
+    /// Sammelnavigation der Entitaet zur Zuordnung, z. B. `_VideoTags`.
+    pub via: String,
+    /// Navigation der Zuordnung zum Suchmerkmal, z. B. `tag`.
+    pub to: String,
+    /// Bedingungen an die gefundenen Saetze.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filter: Vec<FacetCondition>,
+    /// Bedingungen an die angebotenen Suchmerkmale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facet_filter: Vec<FacetCondition>,
+    /// Weitere Felder je Treffer, zusaetzlich zu `name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    /// Bild je Treffer: Adresse auf diesem Server, `{ID}` steht fuer den Schluessel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+}
+
+/// Bedingung `<field> <op> <value>` einer Facettensuche.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FacetCondition {
+    /// Eigenes Feld der Entitaet.
+    pub field: String,
+    /// Vergleich, ohne Angabe `eq`.
+    #[serde(default)]
+    pub op: FacetOperator,
+    /// Vergleichswert, auch `null`.
+    pub value: serde_json::Value,
+}
+
+/// Vergleich in einer [`FacetCondition`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FacetOperator {
+    /// Gleich.
+    #[default]
+    Eq,
+    /// Ungleich; ein leeres Feld gilt als ungleich.
+    Ne,
 }
 
 /// Custom Section der Object Page.
@@ -889,6 +943,11 @@ impl EntityUi {
     /// Zusaetzliche Listen-Templates.
     pub fn list_templates(&self) -> &[UiListTemplate] {
         &self.list_templates
+    }
+
+    /// Facettensuchen der Liste.
+    pub fn facet_search(&self) -> &[FacetSearch] {
+        &self.facet_search
     }
 }
 

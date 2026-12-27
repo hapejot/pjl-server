@@ -3130,11 +3130,29 @@
             "width": "120px"
           }
         ],
-        "list_templates": [
+        "facet_search": [
           {
             "key": "TagSearch",
             "label": "Tag-Suche",
-            "fragment": "TagSearch"
+            "via": "_VideoTags",
+            "to": "tag",
+            "filter": [
+              {
+                "field": "deleted_at",
+                "value": null
+              }
+            ],
+            "facet_filter": [
+              {
+                "field": "visible",
+                "op": "ne",
+                "value": false
+              }
+            ],
+            "fields": [
+              "duration_seconds"
+            ],
+            "image": "/proxy/Video/thumbnail/{ID}/0"
           }
         ]
       }
@@ -3693,18 +3711,7 @@
       },
       "ui": {
         "modules": [
-          "Player",
-          "TagSearch"
-        ],
-        "controller_extensions": [
-          {
-            "target": "sap.fe.templates.ObjectPage.ObjectPageController",
-            "controller": "ObjectPageController"
-          },
-          {
-            "target": "sap.fe.templates.ListReport.ListReportController",
-            "controller": "TagSearchController"
-          }
+          "Player"
         ]
       }
     },

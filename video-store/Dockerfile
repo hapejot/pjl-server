@@ -1,5 +1,6 @@
 # Image fuer video-store (Laufzeit, Store: PostgreSQL ueber STORE_PG_URL):
-#   /app/video-runtime   OData-Laufzeitserver (pjl-runtime + Trefferzahlen der Tag-Suche)
+#   /app/pjl-runtime    OData-Laufzeitserver
+#   /app/video-import   Import aus der Quelldatenbank
 #
 # Build-Kontext ist das Workspace-Wurzelverzeichnis (die Crates haengen per
 # path aneinander). Daher wird aus video-store/ heraus mit `context: ..` gebaut.
@@ -14,9 +15,9 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/src/app/target \
     cargo build --release -p video-store --bin video-import \
- && cargo build --release -p video-store --bin video-runtime \
+ && cargo build --release -p fiori-server --bin pjl-runtime \
  && mkdir -p /out \
- && cp target/release/video-import target/release/video-runtime /out/
+ && cp target/release/video-import target/release/pjl-runtime /out/
 
 ########################################
 # Stage 2: run
@@ -42,4 +43,4 @@ ENV PORT=8080 \
     TERM3270_BIND=0.0.0.0
 # 8080: OData/Launchpad, 3270: Statusansichten (Zugriff ueber Port-Mapping steuern)
 EXPOSE 8080 3270
-ENTRYPOINT ["/app/video-runtime"]
+ENTRYPOINT ["/app/pjl-runtime"]

@@ -132,7 +132,7 @@ Im `ui`-Block einer Entität:
       "anchor": "name", "placement": "Before", "width": "120px" }
   ],
   "list_templates": [
-    { "key": "TagSearch", "label": "Tag-Suche", "fragment": "TagSearch" }
+    { "key": "Karte", "label": "Karte", "fragment": "Karte" }
   ]
 }
 ```
@@ -141,6 +141,69 @@ Im `ui`-Block einer Entität:
 * `list_templates`: zusätzlicher Tab (View) in der ListReport-Seite mit eigenem Fragment.
   Die Standardansicht bleibt erhalten.
 * Zusätzliche Views ohne eigenes Fragment: `list_views` im Entity-Schema (`name`, `columns`).
+
+### Facettensuche
+
+Eine Facettensuche ist ein fertiger Tab der Liste für Entitäten, die über eine Zuordnung mit
+Suchmerkmalen verbunden sind, z. B. Videos mit Tags oder Kontakte mit Themen. Der Tab bietet die Merkmale
+mit Trefferzahl an, darunter stehen die Treffer. Mehrere gewählte Merkmale gelten zusammen (UND), jede
+Auswahl verengt die angebotenen Merkmale.
+
+```json
+"ui": {
+  "facet_search": [
+    { "key": "TagSearch", "label": "Tag-Suche", "via": "_VideoTags", "to": "tag",
+      "filter": [{ "field": "deleted_at", "value": null }],
+      "facet_filter": [{ "field": "visible", "op": "ne", "value": false }],
+      "fields": ["duration_seconds"],
+      "image": "/proxy/Video/thumbnail/{ID}/0" }
+  ]
+}
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `key`, `label` | Schlüssel (Buchstaben, Ziffern, `_`) und Beschriftung des Tabs |
+| `via` | Sammelnavigation der Entität zur Zuordnung |
+| `to` | Navigation der Zuordnung zum Suchmerkmal |
+| `filter` | Bedingungen an die Treffer |
+| `facet_filter` | Bedingungen an die angebotenen Merkmale |
+| `fields` | Weitere Felder je Treffer, mit ihrem Anzeigeformat (`ui.format`) |
+| `image` | Bild je Treffer: Adresse auf diesem Server, `{ID}` steht für den Schlüssel |
+
+* Eine Bedingung vergleicht ein eigenes Feld der Entität: `op` ist `eq` (Standard) oder `ne`, `value` ein Text,
+  eine ganze Zahl, ein Wahrheitswert oder `null`. Mehrere Bedingungen gelten zusammen. Bei `ne` zählt ein
+  leeres Feld als ungleich.
+* Entität und Suchmerkmal brauchen ein Feld `name`, es ist der angezeigte Titel.
+* Mehrere Einträge ergeben mehrere Tabs. Sie lassen sich nicht miteinander kombinieren.
+* Fehler in der Angabe verhindern den Start mit einer Meldung.
+* Angeboten werden die 50 häufigsten Merkmale, weitere findet das Suchfeld. „Treffer in der Liste anzeigen“
+  übernimmt höchstens 200 Treffer.
+* Die Zahlen kommen aus `$apply` (siehe unten), auch mit dessen Einschränkung bei Leseskripten.
+* Der Designer zeigt die Facettensuche nicht an, erhält sie aber beim Speichern.
+* Eigene Controller können mit `FacetSearch.openNext(entity, key, id)` aus dem Modul `fiori/ext/FacetSearch` den
+  nächsten Treffer öffnen. Die Funktion liefert `false`, wenn es keinen gibt.
+
+### Gruppieren und Zählen (`$apply`)
+
+Die Schnittstelle kann Sätze gruppieren und zählen:
+
+```
+GET /Service/VideoTagSet?$apply=filter(IsActiveEntity eq true and video/deleted_at eq null)
+      /groupby((tag_ID,tag/name),aggregate(video_ID with countdistinct as hits))
+      &$orderby=hits desc,tag/name&$top=50
+```
+
+* Form: beliebig viele `filter(...)`, danach `groupby((Felder),aggregate(...))` oder nur `aggregate(...)`.
+  `aggregate` kann in `groupby` fehlen. Felder dürfen über einwertige Navigationen führen (`tag/name`).
+* Funktionen: `$count as x` und `<Feld> with countdistinct|min|max as x`. Summen und Mittelwerte gibt es nicht.
+* Daneben sind `$orderby`, `$top` und `$skip` möglich. `$filter`, `$search`, `$select`, `$expand` und `$count`
+  lehnt der Server zusammen mit `$apply` ab.
+* Ohne `IsActiveEntity eq true` zählen Entwürfe mit.
+* Skripte: `before_read` darf den Filter ergänzen, er gilt auch hier. Verändert ein Skript die gelesenen Sätze
+  (`after_read`) oder haben Entitäten auf den Navigationspfaden eigene Leseskripte, lehnt der Server ab,
+  damit die Zahlen nichts verraten, was der Benutzer nicht lesen darf.
+* In `$metadata` ist `$apply` nicht angekündigt. Fiori Elements würde sonst seine Tabellen umstellen.
 
 ## 7. Komponenten (wiederverwendbare Bausteine)
 
@@ -291,16 +354,15 @@ Auf App-Ebene (`apps[]` in `ddic.json`):
 
 ```json
 "ui": {
-  "modules": ["Player", "TagSearch"],
+  "modules": ["Player"],
   "controller_extensions": [
-    { "target": "sap.fe.templates.ObjectPage.ObjectPageController", "controller": "ObjectPageController" },
-    { "target": "sap.fe.templates.ListReport.ListReportController", "controller": "TagSearchController" }
+    { "target": "sap.fe.templates.ObjectPage.ObjectPageController", "controller": "MeinController" }
   ]
 }
 ```
 
 * `modules`: Datei `<app>/ext/<name>.js` als UI5-Modul `<app>.ext.<name>`. Im Video-Store also
-  `videos/ext/TagSearch.js` -> Modul `videos/ext/TagSearch`.
+  `videos/ext/Player.js` -> Modul `videos/ext/Player`.
 * `controller_extensions`: `controller` ist der Dateiname ohne `.controller.js`. Die Datei heißt
   `<controller>.controller.js` (siehe Abschnitt 10).
 
@@ -316,14 +378,11 @@ mit dem App-Namen (`apps[].name`):
 <MODEL_ROOT>/ext/
   videos/                        <- App "videos"
     Player.js                    -> Modul videos/ext/Player
-    TagSearch.js                 -> Modul videos/ext/TagSearch
-    ObjectPageController.controller.js
-    TagSearchController.controller.js
+    MeinController.controller.js
     fragment/
       Player.fragment.xml        -> "fragment": "Player"
       Thumbnails.fragment.xml
       PreviewColumn.fragment.xml
-      TagSearch.fragment.xml
 ```
 
 Die Dateien werden unter `/ext/<app>/` ausgeliefert. Der UI5-Namespace ist `<app>.ext`.
@@ -490,7 +549,8 @@ Die Adresse des Zieldienstes steht nur in der Serverkonfiguration, hier
 
 Für Routen, Actions und Logik, die nicht in Rhai passt, implementiert man den Trait
 `fiori_server::extension::Extension` (`fiori-server/src/extension.rs`) und reicht die Erweiterung
-an `server::run_with` weiter. Beispiel: `video-store/src/bin/video-runtime.rs`.
+an `server::run_with` weiter. Dafür braucht es ein eigenes
+Binary nach dem Vorbild von `fiori-server/src/bin/pjl-runtime.rs`.
 
 Der Trait bietet u. a. `routes`, `object_page_content`, `list_views`, `list_columns`, `hidden_fields`,
 `ui5_modules`, `controller_extensions`, `hooks`, `actions`. Für reine Anzeige ist das nicht nötig,

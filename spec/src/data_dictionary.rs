@@ -1,3 +1,6 @@
+mod facet_search;
+pub use facet_search::FacetSearchPlan;
+
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -1353,3 +1356,6 @@ mod code_key_tests;
 
 #[cfg(test)]
 mod action_condition_tests;
+
+#[cfg(test)]
+mod facet_search_tests;

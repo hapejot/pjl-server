@@ -932,7 +932,11 @@ impl EntitySet<'_> {
         .collect();
         set_array(&mut obj, "selection_fields", selection_fields);
         set_array(&mut obj, "facets", self.facets(&ent_id));
-        let ui = self.ui(&ent_id);
+        let mut ui = self.ui(&ent_id);
+        // Der Designer pflegt Facettensuchen nicht, sie bleiben erhalten.
+        if let Some(searches) = obj.get("ui").and_then(|ui| ui.get("facet_search")) {
+            ui.insert("facet_search".into(), searches.clone());
+        }
         if ui.is_empty() {
             obj.remove("ui");
         } else {
@@ -1821,6 +1825,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
     dictionary
         .validate_search_fields()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Suchfelder: {e}")))?;
+    dictionary
+        .facet_searches()
+        .map_err(|e| StoreError::Conflict(format!("ungueltige Facettensuche: {e}")))?;
     Ok(out)
 }
 
@@ -2976,5 +2983,32 @@ mod tests {
         assert_eq!(result["apps"], base["apps"]);
         assert_eq!(result["value_lists"], base["value_lists"]);
         assert_eq!(build(&result, &project(&result)).unwrap(), result);
+    }
+
+    #[test]
+    fn build_keeps_and_checks_facet_searches() {
+        let text =
+            |name: &str| json!({"Atom": {"name": name, "label": name, "edm_type": "Edm.String"}});
+        let search = json!([{"key": "Topics", "label": "Themen", "via": "_Links", "to": "topic"}]);
+        let entity = |name: &str| json!({"name": name, "package": "test", "type_name_plural": format!("{name}s"), "fields": [text("name")]});
+        let mut contact = entity("Contact");
+        contact["ui"] = json!({"facet_search": search});
+        let mut base = json!({
+            "packages": [{"name": "test"}],
+            "entities": [contact, entity("Topic"), entity("Link")],
+            "relationships": [
+                {"name": "a", "package": "test", "one": "Contact", "one_field": "_Links", "many": "Link", "many_property": "person", "owned": true},
+                {"name": "b", "package": "test", "one": "Topic", "one_field": "_Links", "many": "Link", "many_property": "topic"}
+            ],
+            "apps": []
+        });
+        let result = build(&base, &project(&base)).unwrap();
+        assert_eq!(result["entities"][0]["ui"]["facet_search"], search);
+
+        base["entities"][0]["ui"]["facet_search"][0]["to"] = json!("fehlt");
+        assert!(matches!(
+            build(&base, &project(&base)),
+            Err(StoreError::Conflict(message)) if message.contains("Facettensuche")
+        ));
     }
 }

@@ -403,8 +403,7 @@ Darstellungen für Actions. Einstiegspunkte sind die passenden Generatoren unter
   `PROXY_UPSTREAMS` mit dem Dienst `media` für Vorschaubilder und Videos (10.10).
 * Authentifizierung: `AUTH_USER_HEADER` (Standard `X-Forwarded-User`) und `AUTH_REQUIRED`
   (Standard aus). Details in 10.12.
-* Das Runtime-Image startet `/app/video-runtime` (nicht mehr `pjl-runtime`). `video-runtime`
-  ist `pjl-runtime` plus die Trefferzahlen der Tag-Suche (10.13). Alles andere läuft auch mit `pjl-runtime`.
+* Das Runtime-Image startet `/app/pjl-runtime`. Ein eigenes Binary braucht der Video-Store nicht mehr.
 * `WEB_ROOT` für eigene statische Assets. Liegt dort eine App-Datei, wird sie über den
   Fallback-Dienst ausgeliefert; Standarddateien müssen nicht auf der Festplatte liegen.
 * Migration erneut auslösen: `docker compose ... run --rm migrate --force`.
@@ -445,7 +444,7 @@ Vollständiges Beispiel: Abschnitt 10.
 | `fiori-server/src/hook.rs` | Hooks für Laufzeitlogik |
 | `fiori-server/src/server.rs` | Routing und Start, `run_with(config, extensions)` |
 | `fiori-server/src/extension.rs` | Trait `Extension`, Zusammenführen der Object-Page-Beiträge |
-| `video-store/src/bin/video-runtime.rs` | Startet den Server mit den Trefferzahlen der Tag-Suche |
+| `fiori-server/src/bin/pjl-runtime.rs` | Startet den Server |
 | `video-store/scripts/Video.st` | Aktion „Konvertieren“, Pfade für Vorschaubilder und Videos |
 | `video-store/fragments/Thumbnails.fragment.xml` | Fragment der Custom Section |
 | `video-store/i18n.properties` | Zusätzliche Texte (Abschnitte, Spalten), siehe 10.6 |
@@ -491,17 +490,16 @@ zusammengeführt. Bei gleichem Schlüssel gewinnt die später eingehängte Erwei
 
 ### 10.2 Einhängen
 
-`video-store/src/bin/video-runtime.rs`:
+Der Video-Store läuft ohne Rust-Erweiterung mit `pjl-runtime`. Wer eine braucht, baut ein eigenes Binary
+nach dem Vorbild von `fiori-server/src/bin/pjl-runtime.rs`, das `run_with` aufruft:
 
 ```rust
-let extensions: fiori_server::extension::Extensions = vec![
-    Arc::new(VideoTagFacets::new()),
-    Arc::new(MeineErweiterung::new()),          // neu hinzufügen
-];
+let config = ServerConfig::parse(ServerMode::Runtime);
+let extensions: fiori_server::extension::Extensions = vec![Arc::new(MeineErweiterung::new())];
 server::run_with(config, extensions).await
 ```
 
-Die Erweiterung braucht ein `pub mod` in `video-store/src/lib.rs`, damit das Binary sie sieht.
+Dieses Binary muss dann auch im `Dockerfile` gebaut und gestartet werden.
 
 ### 10.3 Rezept A: Eigene Route (z. B. Datenendpoint)
 
@@ -672,7 +670,7 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 - [ ] Ziel klar: Route, Section, Spalte, Sprachtext oder Kombination
 - [ ] Datei im `video-store` (nicht im `fiori-server`)
 - [ ] Trait-Methoden implementiert, die tatsächlich gebraucht werden
-- [ ] In `video-runtime.rs` eingehängt
+- [ ] Im eigenen Binary eingehängt (10.2)
 - [ ] Fragment-Route entspricht dem Template-Namen (Punkte werden zu Schrägstrichen)
 - [ ] Alle i18n-Schlüssel in `i18n.properties`
 - [ ] Facet-Schlüssel mit `visible: false` ausgeblendet, falls Standard-Facet ersetzt wird
@@ -717,16 +715,14 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 
 ### 10.13 Tag-Suche
 
-* Tab „Tag-Suche“ der Videoliste: `ext/videos/TagSearch.js` und `ext/videos/fragment/TagSearch.fragment.xml`.
-  Die Tag-Auswahl ist UND-verknüpft und verengt die angebotenen Tags.
-* **Trefferliste** über OData: `VideoSet` mit einer Bedingung `_VideoTags/any(...)` je gewähltem Tag,
-  sortiert nach Name, seitenweise.
-* **Facetten** (Tags mit Trefferzahl) über die eigene Route
-  `GET /ext/video/tags/facets?selected=<id>,<id>&top=20&q=<text>` (`src/tags.rs`), weil der Server kein
-  `$apply` kennt. Antwort `{ "matches": n, "tags": [{ "id", "name", "count" }] }`, `400` bei unbekannter
-  Tag-ID, `503` ohne PostgreSQL. Tags mit `visible = false` werden nicht angeboten.
-* **Laufzeit der Trefferliste** mit 100.000 Videos und 1,5 Mio Zuordnungen (PostgreSQL 17,
-  Debug-Build): 0,02 s bis 1,6 s je nach Häufigkeit der Tags.
+* Tab „Tag-Suche“ der Videoliste: `facet_search` am `Video` in `ddic.json`, eigener Code ist nicht nötig.
+  Beschreibung: `docs/customizing-de.md`, Abschnitt 6 „Facettensuche“.
+* Gelöschte Videos (`deleted_at`) zählen nicht, Tags mit `visible = false` werden nicht angeboten.
+* **Nächstes Video**: Am Ende eines Videos öffnet `ext/videos/Player.js` über
+  `FacetSearch.openNext` das nächste Video der Trefferliste und startet es.
+* **Laufzeit** mit 100.000 Videos und 1,5 Mio Zuordnungen (PostgreSQL 17, Debug-Build): Trefferliste
+  0,02 s bis 1,6 s je nach Häufigkeit der Tags, Tags mit Trefferzahl etwa 2 s ohne Auswahl und
+  0,02 s bis 2,1 s mit Auswahl.
 
 ### 10.14 Aktion „Konvertieren“
 
@@ -738,7 +734,7 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 ### 10.11 Grenzen
 
 * Routen sind Code, Änderungen erfordern einen Rebuild. Fragmente, Module und Skripte liegen im Modellverzeichnis.
-* Der Designer-Modus kennt keine Erweiterungen; nur `video-runtime` und eigene Binaries mit
+* Der Designer-Modus kennt keine Rust-Erweiterungen, `pjl-runtime` auch nicht; nur eigene Binaries mit
   `run_with`.
 * `thumbnail_index 0` ist Konvention für das "erste" Bild. Videos ohne diesen Index zeigen ein
   leeres Bild.

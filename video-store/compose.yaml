@@ -18,8 +18,8 @@
 # Komplett neu aufsetzen (inkl. Datenbank-Volume):
 #   docker compose -f video-store/compose.yaml down -v
 #
-# Overlay: video-store/overlay/ddic.overlay.json wird nur von `runtime` gelesen
-# (Bind-Mount, wirksam nach `docker compose restart runtime`).
+# Modell: ../video-store.zip (Bind-Mount), gepackt mit pack-video-store.sh und
+# wirksam nach `docker compose restart runtime`.
 #
 # Die Zugangsdaten gehoeren in die Umgebung, nicht in diese Datei.
 
@@ -47,9 +47,6 @@ services:
       db:
         condition: service_healthy
     environment:
-      # Optionales Overlay (Listenansichten, ausgeblendete ObjectPage-Felder).
-      # Relativ zur MODEL_ROOT-Quelle, ohne Overlay fehlt die Standard-Listenansicht des Videos.
-      DDIC_OVERLAY: overlay/ddic.overlay.json
       # App-Assets (Fragmente, Module, Controller): ext/<app>/ unter /ext/<app>/.
       MODEL_ROOT: zip:///app/app.zip
       # Dienst fuer Vorschaubilder und Videos, siehe `proxies` in ddic.json.

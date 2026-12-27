@@ -9,6 +9,20 @@
       "name": "ActorSceneMap",
       "package": "video",
       "type_name_plural": "ActorSceneMap",
+      "list_views": [
+        {
+          "name": "default",
+          "columns": [
+            "actor"
+          ]
+        },
+        {
+          "name": "reverse",
+          "columns": [
+            "scene"
+          ]
+        }
+      ],
       "fields": [
         {
           "Atom": {
@@ -128,6 +142,17 @@
       "name": "Actor",
       "package": "video",
       "type_name_plural": "Actors",
+      "facets": [
+        {
+          "facet": "General",
+          "title": "Allgemein"
+        },
+        {
+          "facet": "_ActorSceneMap",
+          "view": "reverse",
+          "title": "Szenen"
+        }
+      ],
       "fields": [
         {
           "Atom": {
@@ -1976,6 +2001,14 @@
       "name": "SceneTagMap",
       "package": "video",
       "type_name_plural": "SceneTagMap",
+      "list_views": [
+        {
+          "name": "default",
+          "columns": [
+            "tag"
+          ]
+        }
+      ],
       "fields": [
         {
           "Atom": {
@@ -1997,6 +2030,16 @@
       "name": "Scene",
       "package": "video",
       "type_name_plural": "Scenes",
+      "list_views": [
+        {
+          "name": "default",
+          "columns": [
+            "name",
+            "_ActorSceneMap/actor/name",
+            "_SceneTagMap/tag/name"
+          ]
+        }
+      ],
       "fields": [
         {
           "Atom": {
@@ -2634,6 +2677,15 @@
       "name": "VideoTag",
       "package": "video",
       "type_name_plural": "VideoTags",
+      "list_views": [
+        {
+          "name": "default",
+          "columns": [
+            "tag",
+            "source"
+          ]
+        }
+      ],
       "fields": [
         {
           "Atom": {
@@ -2851,6 +2903,25 @@
       "name": "Video",
       "package": "video",
       "type_name_plural": "Videos",
+      "selection_fields": [
+        "name",
+        "is_reviewed",
+        "is_streamable",
+        "agent"
+      ],
+      "list_views": [
+        {
+          "name": "default",
+          "columns": [
+            "name",
+            "scene",
+            {
+              "field": "agent",
+              "width": "15em"
+            }
+          ]
+        }
+      ],
       "actions": [
         {
           "name": "convert",
@@ -3161,6 +3232,16 @@
       "name": "Volume",
       "package": "video",
       "type_name_plural": "Volumes",
+      "list_views": [
+        {
+          "name": "default",
+          "columns": [
+            "name",
+            "is_online",
+            "mount_path"
+          ]
+        }
+      ],
       "fields": [
         {
           "Atom": {

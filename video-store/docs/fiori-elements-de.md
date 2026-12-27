@@ -239,15 +239,19 @@ Die Spalten der Liste sind explizit und benannt an der Entität definiert:
 * Ohne Ansichten wird `name` verwendet, sofern es darstellbar ist; andernfalls das erste darstellbare Atom- oder einwertige Lookup-Feld.
 * Validierung: `DataDictionary::validate_list_views()`, beim Laden von `ddic.json` im
   Runtime-Server (nach Anwendung des Overlays).
-* Pflege für den Video-Store im Overlay (Abschnitt 6.5), nicht in `map.rs`.
+* Pflege für den Video-Store direkt in `ddic.json`, nicht in `map.rs`.
 
 ### 6.5 Overlay zur `ddic.json` (nur Runtime)
 
-`ddic.json` wird bei jeder Migration neu erzeugt. Eigene Anpassungen liegen deshalb in einer
-separaten Datei, die die Runtime optional einliest:
+Der Video-Store braucht kein Overlay mehr: Seine `ddic.json` wird von Hand gepflegt und enthält die
+Listenansichten, Filterfelder und Facetten selbst. Wer sie im Notfall mit `video-ddic` neu erzeugt,
+muss diese Angaben danach wieder übernehmen.
 
-* Datei: `video-store/overlay/ddic.overlay.json`. Sie liegt im Modell-ZIP unter
-  `overlay/ddic.overlay.json`; `DDIC_OVERLAY` (oder `--ddic-overlay`) gibt diesen
+Für Modelle, deren `ddic.json` erzeugt wird, kann die Runtime weiterhin eine separate Datei mit
+Anpassungen einlesen:
+
+* Datei: z. B. `overlay/ddic.overlay.json` im Modellverzeichnis oder Modell-ZIP;
+  `DDIC_OVERLAY` (oder `--ddic-overlay`) gibt diesen
   Pfad relativ zu `MODEL_ROOT` an. Nach Änderungen muss das ZIP neu gepackt und
   die Runtime neu gestartet werden.
 * Format: `{"entities": [{ "name": ... }]}`. Die Entität wird über `name` gefunden.
@@ -315,7 +319,7 @@ Stellen, an denen die Erzeugung nicht so weit geht wie die Typdefinitionen vermu
 
 | # | Befund | Beleg |
 |---|---|---|
-| L1 | ~~Die Listenansicht zeigt nur die Spalte `name`.~~ **Behoben:** explizite Listenansichten (`EntitySpec.list_views`, Pflege im Overlay `ddic.overlay.json`). Ohne Ansicht greift ein Fallback auf `name` bzw. das erste darstellbare Feld. Siehe Abschnitte 6.4 und 6.5. | `spec/src/entity_spec.rs` `ListView`, `fiori-server/src/srv/annotations/list.rs` |
+| L1 | ~~Die Listenansicht zeigt nur die Spalte `name`.~~ **Behoben:** explizite Listenansichten (`EntitySpec.list_views`, Pflege in `ddic.json`). Ohne Ansicht greift ein Fallback auf `name` bzw. das erste darstellbare Feld. Siehe Abschnitte 6.4 und 6.5. | `spec/src/entity_spec.rs` `ListView`, `fiori-server/src/srv/annotations/list.rs` |
 | L2 | ~~`PresentationOverrides` wurde nicht ausgewertet.~~ **Entfernt:** das Konstrukt `PresentationOverrides` samt Feld `presentation` an Atomen und Measures ist abgeschafft. Listenspalten werden über `EntitySpec.list_views` gesteuert (Abschnitt 6.4). | `spec/src/entity_spec.rs` |
 | L3 | Labels sind die rohen Spaltennamen (`file_name`, `agent_id`), keine lesbaren Texte. | `map.rs` `atom_field()`: `label: atom.name` |
 | L4 | `_`-Präfix soll laut Doku die TableFacet-Generierung unterdrücken. Der Code in `flp.rs` prüft das nicht; alle to-many Navigationen bekommen eine Kind-Route. | `spec/src/relationship.rs:9` vs. `flp.rs` ca. Zeile 303-308 |

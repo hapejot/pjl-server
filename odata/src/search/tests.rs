@@ -37,6 +37,18 @@ fn only_unquoted_uppercase_words_are_operators() {
 }
 
 #[test]
+fn operators_without_operand_are_words() {
+    assert_eq!(parsed("OR"), "[OR]");
+    assert_eq!(parsed("NOT"), "[NOT]");
+    assert_eq!(parsed("sap OR"), "([sap] & [OR])");
+    assert_eq!(parsed("AND sap"), "([AND] & [sap])");
+    assert_eq!(parsed("sap NOT"), "([sap] & [NOT])");
+    assert_eq!(parsed("a AND OR b"), "(([a] & [OR]) & [b])");
+    assert_eq!(parsed("a OR NOT"), "([a] | [NOT])");
+    assert_eq!(parsed("(a OR) b"), "(([a] & [OR]) & [b])");
+}
+
+#[test]
 fn special_characters_and_escapes_are_kept() {
     assert_eq!(parsed("Ärger-100% o'neil"), "([Ärger-100%] & [o'neil])");
     assert_eq!(parsed(r#""a \"b\" c\\d""#), r#"[a "b" c\d]"#);
@@ -50,17 +62,7 @@ fn blank_input_is_no_search() {
 
 #[test]
 fn invalid_expressions_are_rejected() {
-    for input in [
-        "\"offen",
-        "\"\"",
-        "(a",
-        "a)",
-        "()",
-        "a OR",
-        "AND a",
-        "NOT",
-        "a AND OR b",
-    ] {
+    for input in ["\"offen", "\"\"", "(a", "a)", "()", "(", "a OR ()"] {
         assert!(SearchExpr::parse(input).is_err(), "{input}");
     }
     assert!(SearchExpr::parse(&"a ".repeat(MAX_TOKENS)).is_ok());

@@ -166,6 +166,10 @@ async fn search_matches_text_fields_case_insensitively() {
         ("42", vec![]),
         ("' OR '1'='1", vec![]),
         ("zzz", vec![]),
+        // Operator ohne Begriff ist ein Suchwort ("Portal" enthaelt "or").
+        ("portal OR", vec!["Alpha Portal", "Beta Portal"]),
+        ("ärger OR", vec![]),
+        ("AND", vec![]),
     ] {
         assert_eq!(
             names(&state, "/ProjectSet", search, "").await,
@@ -229,6 +233,53 @@ async fn search_stays_within_the_parent_of_a_navigation() {
     let path = format!("/ProjectSet(ID={PROJECT},IsActiveEntity=true)/_Tasks");
     assert_eq!(names(&state, &path, "plan", "").await, ["Plan"]);
     assert_eq!(names(&state, "/TaskSet", "plan", "").await.len(), 2);
+}
+
+#[tokio::test]
+async fn search_and_filter_work_inside_expand() {
+    let state = app().await;
+    let tasks = |project: &Value| -> Vec<String> {
+        let mut names: Vec<String> = project["_Tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|task| task["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        names
+    };
+    let single = format!("/ProjectSet(ID={PROJECT},IsActiveEntity=true)");
+    for (options, expected) in [
+        ("$search=PLAN", vec!["Plan"]),
+        ("$search=plan%20OR%20test", vec!["Plan", "Test"]),
+        // Trennzeichen innerhalb einer Phrase gehoeren zum Suchtext.
+        ("$search=%22plan%3B%20%28x%22;$select=name", vec![]),
+        ("$filter=name%20eq%20%27Test%27", vec!["Test"]),
+        ("$search=plan;$filter=name%20eq%20%27Test%27", vec![]),
+        ("$select=name", vec!["Plan", "Test"]),
+    ] {
+        let (status, body) = get(&state, &format!("{single}?$expand=_Tasks({options})")).await;
+        assert_eq!(status, StatusCode::OK, "{options}: {body}");
+        let project: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(tasks(&project), expected, "{options}");
+    }
+
+    // In der Liste bleibt der Satz stehen, nur die Unterliste wird eingeschraenkt.
+    let (_, body) = get(
+        &state,
+        "/ProjectSet?$search=portal&$orderby=name&$expand=_Tasks($search=test)",
+    )
+    .await;
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(tasks(&body["value"][0]), ["Test"]);
+    assert!(tasks(&body["value"][1]).is_empty());
+
+    let (status, _) = get(
+        &state,
+        &format!("{single}?$expand=_Tasks($search=%22offen)"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

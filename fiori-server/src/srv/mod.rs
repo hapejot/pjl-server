@@ -684,23 +684,24 @@ fn split_top_level(raw: &str, separator: char) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut depth = 0usize;
-    let mut in_string = false;
+    // Offenes Anfuehrungszeichen: `'` in `$filter`, `"` in `$search`.
+    let mut quote: Option<char> = None;
 
     for ch in raw.chars() {
         match ch {
-            '\'' => {
-                in_string = !in_string;
+            '\'' | '"' if quote.is_none_or(|q| q == ch) => {
+                quote = quote.is_none().then_some(ch);
                 current.push(ch);
             }
-            '(' if !in_string => {
+            '(' if quote.is_none() => {
                 depth += 1;
                 current.push(ch);
             }
-            ')' if !in_string => {
+            ')' if quote.is_none() => {
                 depth = depth.saturating_sub(1);
                 current.push(ch);
             }
-            c if c == separator && depth == 0 && !in_string => {
+            c if c == separator && depth == 0 && quote.is_none() => {
                 parts.push(current.trim().to_string());
                 current.clear();
             }
@@ -1255,7 +1256,7 @@ async fn follow_to_one(
             query.filter.clone(),
             Expr::equals_value(&id, "ID"),
         )),
-        ..query.clone()
+        ..apply_expand_search(&state.ddic(), &target, query)?
     };
     let record = state
         .store
@@ -1468,6 +1469,7 @@ async fn read_single(
         .active_entity_by_setname(set)
         .ok_or_else(|| ODataError::not_found(format!("Unknown entity set '{set}'")))?;
     validate_query(state, spec, query)?;
+    let query = &apply_expand_search(&ddic, spec, query)?;
     let mut record = state
         .store
         .read_entity(set, key, query)
@@ -1545,8 +1547,12 @@ fn expand_designer_rows<'a>(
 
 /// Uebersetzt `$search` in eine zusaetzliche Filterbedingung. Die Stores kennen
 /// nur `$filter`; `query.search` bleibt fuer `before_read`-Hooks lesbar stehen.
-fn apply_search(spec: &EntitySpec, query: &ODataQuery) -> Result<ODataQuery, ODataError> {
-    let mut query = query.clone();
+fn apply_search(
+    ddic: &DataDictionary,
+    spec: &EntitySpec,
+    query: &ODataQuery,
+) -> Result<ODataQuery, ODataError> {
+    let mut query = apply_expand_search(ddic, spec, query)?;
     let Some(raw) = query.search.as_deref() else {
         return Ok(query);
     };
@@ -1565,6 +1571,26 @@ fn apply_search(spec: &EntitySpec, query: &ODataQuery) -> Result<ODataQuery, ODa
     Ok(query)
 }
 
+/// Wie [`apply_search`], aber nur fuer `$expand=nav($search=...)`. Fuer Zugriffe
+/// auf einen einzelnen Satz, bei denen `$search` selbst keine Bedeutung hat.
+fn apply_expand_search(
+    ddic: &DataDictionary,
+    spec: &EntitySpec,
+    query: &ODataQuery,
+) -> Result<ODataQuery, ODataError> {
+    let mut query = query.clone();
+    for item in &mut query.expand {
+        let target = match spec.field_by_name(&item.navigation_property) {
+            Some(FieldSpec::Lookup { entity, .. }) => ddic.active_entity(entity),
+            _ => None,
+        };
+        if let Some(target) = target {
+            *item.nested_query = apply_search(ddic, target, &item.nested_query)?;
+        }
+    }
+    Ok(query)
+}
+
 async fn read_collection(
     state: &AppState,
     set: &str,
@@ -1576,7 +1602,7 @@ async fn read_collection(
         .cloned()
         .ok_or_else(|| ODataError::not_found(format!("Unknown entity set '{set}'")))?;
     validate_query(state, &spec, query)?;
-    let query = &apply_search(&spec, query)?;
+    let query = &apply_search(&state.ddic(), &spec, query)?;
     // Ein Aufruf: Hooks laufen einmal pro Request, Count beruecksichtigt Entfernungen.
     let (mut records, count) = state
         .store

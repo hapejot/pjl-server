@@ -815,7 +815,7 @@ impl RelationalStore {
                 continue;
             }
             match set.get_association(name) {
-                Ok(assoc) => self.expand_association(conn, rows, assoc)?,
+                Ok(assoc) => self.expand_association(conn, rows, assoc, &item.nested_query)?,
                 Err(e) if strict => return Err(StoreError::Metadata(e.to_string())),
                 Err(_) => {}
             }
@@ -823,11 +823,15 @@ impl RelationalStore {
         Ok(())
     }
 
+    /// Laedt die Zielsaetze einer Navigation. Von den verschachtelten Optionen
+    /// wirkt `$filter`, auch in der Form, in die der Server `$search` uebersetzt.
+    /// Passt das Ziel einer ToOne-Navigation nicht, ist sie null.
     fn expand_association(
         &self,
         conn: &Connection,
         rows: &mut [DataRecord],
         assoc: &Association,
+        nested: &ODataQuery,
     ) -> Result<(), StoreError> {
         let schema = self.schema();
         let target = schema
@@ -859,10 +863,14 @@ impl RelationalStore {
                     placeholders(self.dialect(), ids.len(), 0)
                 );
                 let params: Vec<SqlParam> = ids.iter().cloned().map(SqlParam::Text).collect();
-                let sql = Translator::new(target, self.dialect())
+                let mut sql = Translator::new(target, self.dialect())
+                    .with_schema(&schema)
                     .filter_raw(raw, params)
-                    .shadow_drafts()
-                    .build()?;
+                    .shadow_drafts();
+                if let Some(filter) = &nested.filter {
+                    sql = sql.filter(filter);
+                }
+                let sql = sql.build()?;
                 let found = self.query_records(conn, target, sql.text, sql.params, None, "")?;
                 let by_id: HashMap<String, Value> = found
                     .iter()
@@ -886,10 +894,14 @@ impl RelationalStore {
                     placeholders(self.dialect(), ids.len(), 0)
                 );
                 let params: Vec<SqlParam> = ids.iter().cloned().map(SqlParam::Text).collect();
-                let sql = Translator::new(target, self.dialect())
+                let mut sql = Translator::new(target, self.dialect())
+                    .with_schema(&schema)
                     .filter_raw(raw, params)
-                    .shadow_drafts()
-                    .build()?;
+                    .shadow_drafts();
+                if let Some(filter) = &nested.filter {
+                    sql = sql.filter(filter);
+                }
+                let sql = sql.build()?;
                 let found = self.query_records(conn, target, sql.text, sql.params, None, "")?;
 
                 let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();

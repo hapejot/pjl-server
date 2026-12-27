@@ -79,24 +79,27 @@ pub fn apply_paging(records: &mut Vec<DataRecord>, query: &ODataQuery) {
 /// Wendet `$skip` und `$top` je Elternsatz an, fuer `$expand=nav($top=...)`: die
 /// Kinder aller Eltern liegen in einer Liste, `foreign_key` nennt den Elternsatz.
 /// Die Reihenfolge bleibt erhalten.
+///
+/// Liefert die Anzahl der Kinder je Elternsatz vor dem Abschneiden (`$count`).
 pub fn apply_paging_per_parent(
     records: &mut Vec<DataRecord>,
     foreign_key: &str,
     query: &ODataQuery,
-) {
-    if query.skip.is_none() && query.top.is_none() {
-        return;
-    }
+) -> HashMap<String, usize> {
     let skip = query.skip.unwrap_or(0) as usize;
     let top = query.top.map_or(usize::MAX, |top| top as usize);
     let mut seen: HashMap<String, usize> = HashMap::new();
     records.retain(|record| {
-        let parent = record.get(foreign_key).unwrap_or(Value::Null).to_string();
+        let parent = match record.get(foreign_key) {
+            Some(Value::String(id)) => id,
+            other => other.unwrap_or(Value::Null).to_string(),
+        };
         let position = seen.entry(parent).or_default();
         let keep = *position >= skip && *position - skip < top;
         *position += 1;
         keep
     });
+    seen
 }
 
 /// `$filter`, `$orderby`, `$skip`, `$top` in dieser Reihenfolge.

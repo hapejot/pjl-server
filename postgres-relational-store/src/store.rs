@@ -764,8 +764,8 @@ impl PostgresStore {
     /// geladenen Zielzeilen rekursiv ausgefuehrt, bevor sie eingebettet werden.
     /// Ausserdem wirkt `$filter`, auch in der Form, in die der Server `$search`
     /// uebersetzt; passt das Ziel einer ToOne-Navigation nicht, ist sie null. Bei
-    /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip` und `$top`
-    /// je Elternsatz.
+    /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip`, `$top` und
+    /// `$count` je Elternsatz.
     async fn expand_association(
         &self,
         conn: &impl GenericClient,
@@ -847,7 +847,7 @@ impl PostgresStore {
                 let mut found = self
                     .query_records(conn, target, sql.text, sql.params, order_by, "")
                     .await?;
-                data_store::query::apply_paging_per_parent(&mut found, fk, nested);
+                let totals = data_store::query::apply_paging_per_parent(&mut found, fk, nested);
                 if !nested.expand.is_empty() {
                     Box::pin(self.expand_rows(conn, target, &mut found, nested, false)).await?;
                 }
@@ -861,8 +861,12 @@ impl PostgresStore {
                     }
                 }
                 for row in rows.iter_mut() {
-                    let children = grouped.remove(&row.id().to_string()).unwrap_or_default();
-                    row[&assoc.name] = Value::Array(children);
+                    let id = row.id().to_string();
+                    row[&assoc.name] = Value::Array(grouped.remove(&id).unwrap_or_default());
+                    if nested.count {
+                        let total = totals.get(&id).copied().unwrap_or(0);
+                        row[&format!("{}@odata.count", assoc.name)] = json!(total);
+                    }
                 }
             }
         }

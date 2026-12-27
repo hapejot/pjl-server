@@ -259,7 +259,10 @@ async fn search_and_filter_work_inside_expand() {
         ("$select=name", vec!["Plan", "Test"]),
         ("$orderby=name%20desc;$top=1", vec!["Test"]),
         ("$orderby=name;$skip=1;$top=5", vec!["Test"]),
-        ("$search=plan%20OR%20test;$orderby=name;$top=1", vec!["Plan"]),
+        (
+            "$search=plan%20OR%20test;$orderby=name;$top=1",
+            vec!["Plan"],
+        ),
     ] {
         let (status, body) = get(&state, &format!("{single}?$expand=_Tasks({options})")).await;
         assert_eq!(status, StatusCode::OK, "{options}: {body}");
@@ -276,6 +279,16 @@ async fn search_and_filter_work_inside_expand() {
     let body: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(tasks(&body["value"][0]), ["Test"]);
     assert!(tasks(&body["value"][1]).is_empty());
+
+    let nested = "$count=true;$top=1;$orderby=name;$expand=project($expand=_Tasks($search=test))";
+    let (status, body) = get(&state, &format!("{single}?$expand=_Tasks({nested})")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["_Tasks@odata.count"], 2, "{body}");
+    assert_eq!(tasks(&body), ["Plan"]);
+    let project = &body["_Tasks"][0]["project"];
+    assert_eq!(project["name"], "Alpha Portal");
+    assert_eq!(tasks(project), ["Test"]);
 
     let (status, _) = get(
         &state,

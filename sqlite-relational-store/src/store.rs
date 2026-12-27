@@ -823,11 +823,11 @@ impl RelationalStore {
         Ok(())
     }
 
-    /// Laedt die Zielsaetze einer Navigation. Von den verschachtelten Optionen
-    /// wirkt `$filter`, auch in der Form, in die der Server `$search` uebersetzt;
+    /// Laedt die Zielsaetze einer Navigation und fuehrt ein verschachteltes
+    /// `$expand` auf ihnen rekursiv aus. Von den uebrigen Optionen wirkt `$filter`, auch in der Form, in die der Server `$search` uebersetzt;
     /// passt das Ziel einer ToOne-Navigation nicht, ist sie null. Bei
-    /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip` und `$top`
-    /// je Elternsatz.
+    /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip`, `$top` und
+    /// `$count` je Elternsatz.
     fn expand_association(
         &self,
         conn: &Connection,
@@ -873,7 +873,10 @@ impl RelationalStore {
                     sql = sql.filter(filter);
                 }
                 let sql = sql.build()?;
-                let found = self.query_records(conn, target, sql.text, sql.params, None, "")?;
+                let mut found = self.query_records(conn, target, sql.text, sql.params, None, "")?;
+                if !nested.expand.is_empty() {
+                    self.expand_rows(conn, target, &mut found, nested, false)?;
+                }
                 let by_id: HashMap<String, Value> = found
                     .iter()
                     .map(|r| (r.id().to_string(), r.core_json()))
@@ -907,7 +910,10 @@ impl RelationalStore {
                 let order_by = order_by_clause(target, self.dialect(), nested)?;
                 let mut found =
                     self.query_records(conn, target, sql.text, sql.params, order_by, "")?;
-                data_store::query::apply_paging_per_parent(&mut found, fk, nested);
+                let totals = data_store::query::apply_paging_per_parent(&mut found, fk, nested);
+                if !nested.expand.is_empty() {
+                    self.expand_rows(conn, target, &mut found, nested, false)?;
+                }
 
                 let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
                 for record in found.iter() {
@@ -918,8 +924,12 @@ impl RelationalStore {
                     }
                 }
                 for row in rows.iter_mut() {
-                    let children = grouped.remove(&row.id().to_string()).unwrap_or_default();
-                    row[&assoc.name] = Value::Array(children);
+                    let id = row.id().to_string();
+                    row[&assoc.name] = Value::Array(grouped.remove(&id).unwrap_or_default());
+                    if nested.count {
+                        let total = totals.get(&id).copied().unwrap_or(0);
+                        row[&format!("{}@odata.count", assoc.name)] = json!(total);
+                    }
                 }
             }
         }

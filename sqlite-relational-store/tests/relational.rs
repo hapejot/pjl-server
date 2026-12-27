@@ -160,6 +160,56 @@ async fn nested_orderby_and_paging_apply_per_parent() {
     assert!(store.get_collection(ORDERS, &query).await.is_err());
 }
 
+/// `$count` in `$expand` zaehlt nach dem Filtern, aber vor `$skip` und `$top`.
+#[tokio::test]
+async fn nested_count_ignores_paging() {
+    let store = seeded().await;
+    store
+        .create_entity(
+            ORDERS,
+            &json!({"ID": uuid(2), "IsActiveEntity": true, "Amount": 480}),
+        )
+        .await
+        .unwrap();
+    for (filter, expected) in [(None, 2), (Some("Material eq 'M-200'"), 1)] {
+        let mut query = ODataQuery::new()
+            .order_by("Amount", SortDirection::Asc)
+            .expand("_Items");
+        let nested = &mut query.expand[0].nested_query;
+        nested.count = true;
+        nested.top = Some(1);
+        nested.filter = filter.map(|f| Expr::parse(f).unwrap());
+        let rows = store.get_collection(ORDERS, &query).await.unwrap();
+        assert_eq!(rows[0]["_Items@odata.count"], json!(expected), "{filter:?}");
+        assert_eq!(rows[0]["_Items"].as_array().unwrap().len(), 1);
+        assert_eq!(rows[1]["_Items@odata.count"], json!(0));
+    }
+    let rows = store
+        .get_collection(ORDERS, &ODataQuery::new().expand("_Items"))
+        .await
+        .unwrap();
+    assert!(rows[0].get("_Items@odata.count").is_none());
+}
+
+/// `$expand` in `$expand`, ueber ToMany und ToOne hinweg.
+#[tokio::test]
+async fn nested_expand_is_applied_recursively() {
+    let store = seeded().await;
+    let mut query = ODataQuery::new().expand("_Items");
+    let items = &mut query.expand[0].nested_query;
+    **items = ODataQuery::new().expand("Order");
+    *items.expand[0].nested_query = ODataQuery::new().expand("Customer").expand("_Items");
+    items.expand[0].nested_query.expand[1].nested_query.top = Some(1);
+
+    let row = store.read_entity(ORDERS, &active(1), &query).await.unwrap();
+    let items = row["_Items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert_eq!(item["Order"]["Customer"]["Name"], json!("Mueller GmbH"));
+        assert_eq!(item["Order"]["_Items"].as_array().unwrap().len(), 1);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Schema-Durchsetzung
 // ---------------------------------------------------------------------------

@@ -143,6 +143,42 @@ fn bin(op: BinOp, left: Expr, right: Expr) -> Expr {
     }
 }
 
+/// `$filter` in `$expand` schraenkt die eingebetteten Saetze ein, nicht die Eltern.
+#[tokio::test]
+async fn nested_filter_restricts_expanded_records() {
+    let store = seeded().await;
+    let expand = |nav: &str, filter: &str| {
+        let mut query = ODataQuery::new().expand(nav);
+        query.expand[0].nested_query.filter = Some(Expr::parse(filter).unwrap());
+        query
+    };
+    for (filter, expected) in [
+        ("contains(tolower(Material),'m-2')", 1),
+        ("startswith(Material,'M-') and Qty eq 1", 2),
+        // Navigation im verschachtelten Filter.
+        ("Order/Status eq 'New'", 2),
+        ("Material eq 'X'", 0),
+    ] {
+        let rows = store
+            .get_collection(ORDERS, &expand("_Items", filter))
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{filter}");
+        assert_eq!(
+            rows[0]["_Items"].as_array().unwrap().len(),
+            expected,
+            "{filter}"
+        );
+    }
+    for (filter, found) in [("Name eq 'Mueller GmbH'", true), ("Name eq 'X'", false)] {
+        let row = store
+            .read_entity(ORDERS, &active(1), &expand("Customer", filter))
+            .await
+            .unwrap();
+        assert_eq!(!row["Customer"].is_null(), found, "{filter}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Schema-Durchsetzung
 // ---------------------------------------------------------------------------

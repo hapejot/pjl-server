@@ -762,6 +762,8 @@ impl PostgresStore {
     /// Laedt die Zielsaetze einer Navigation. Verschachtelte `$expand`-Teile
     /// des Unterabfragen (z. B. `_VideoTags($expand=tag)`) werden auf den
     /// geladenen Zielzeilen rekursiv ausgefuehrt, bevor sie eingebettet werden.
+    /// Ausserdem wirkt `$filter`, auch in der Form, in die der Server `$search`
+    /// uebersetzt. Passt das Ziel einer ToOne-Navigation nicht, ist sie null.
     async fn expand_association(
         &self,
         conn: &impl GenericClient,
@@ -795,10 +797,14 @@ impl PostgresStore {
                     placeholders(self.dialect(), ids.len(), 0)
                 );
                 let params: Vec<SqlParam> = ids.iter().cloned().map(SqlParam::Text).collect();
-                let sql = Translator::new(target, self.dialect())
+                let mut sql = Translator::new(target, self.dialect())
+                    .with_schema(&schema)
                     .filter_raw(raw, params)
-                    .shadow_drafts()
-                    .build()?;
+                    .shadow_drafts();
+                if let Some(filter) = &nested.filter {
+                    sql = sql.filter(filter);
+                }
+                let sql = sql.build()?;
                 let mut found = self
                     .query_records(conn, target, sql.text, sql.params, None, "")
                     .await?;
@@ -827,10 +833,14 @@ impl PostgresStore {
                     placeholders(self.dialect(), ids.len(), 0)
                 );
                 let params: Vec<SqlParam> = ids.iter().cloned().map(SqlParam::Text).collect();
-                let sql = Translator::new(target, self.dialect())
+                let mut sql = Translator::new(target, self.dialect())
+                    .with_schema(&schema)
                     .filter_raw(raw, params)
-                    .shadow_drafts()
-                    .build()?;
+                    .shadow_drafts();
+                if let Some(filter) = &nested.filter {
+                    sql = sql.filter(filter);
+                }
+                let sql = sql.build()?;
                 let mut found = self
                     .query_records(conn, target, sql.text, sql.params, None, "")
                     .await?;

@@ -96,7 +96,8 @@ impl DdicStore {
         if !path.exists() {
             ddic_file::save(&path, &base)?;
         }
-        let sets = project(&base);
+        let mut sets = project(&base);
+        link_filter_value_lists(&mut sets)?;
         Ok(Self {
             path,
             inner: Mutex::new(Snapshot {
@@ -179,6 +180,7 @@ impl DdicStore {
         let mut inner = self.inner.lock().expect("ddic lock");
         let mut next = inner.sets.clone();
         let out = f(&mut next)?;
+        link_filter_value_lists(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
             RelationSet::fill_navigation_names(&mut next)?;
             let json = build(&inner.base, &next)?;
@@ -189,6 +191,42 @@ impl DdicStore {
         inner.revision += 1;
         Ok(out)
     }
+}
+
+/// Traegt je Filtervorbelegung die Festwertliste ihres Felds ein; danach filtert die Wertehilfe.
+/// Ohne Liste steht dort die Null-UUID, damit keine fremden Werte angeboten werden.
+fn link_filter_value_lists(sets: &mut Sets) -> Result<(), StoreError> {
+    let lists: HashMap<(String, String), String> = sets
+        .get("FieldSet")
+        .into_iter()
+        .flatten()
+        .filter_map(|field| {
+            let field = value_of(field);
+            Some((
+                (
+                    text(&field, "entity_ID")?.to_string(),
+                    text(&field, "name")?.to_string(),
+                ),
+                text(&field, "value_list_ID")?.to_string(),
+            ))
+        })
+        .collect();
+    for record in sets.get_mut("EntityFilterDefaultSet").into_iter().flatten() {
+        let mut value = value_of(record);
+        let key = (
+            text(&value, "entity_ID").unwrap_or_default().to_string(),
+            text(&value, "field").unwrap_or_default().to_string(),
+        );
+        let list = lists
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| Uuid::nil().to_string());
+        if text(&value, "value_list_ID") != Some(list.as_str()) {
+            value["value_list_ID"] = json!(list);
+            *record = DataRecord::from_json(&value)?;
+        }
+    }
+    Ok(())
 }
 
 fn save_dictionary(
@@ -373,15 +411,13 @@ fn project(base: &Value) -> Sets {
         }
         if let Some(defaults) = e.get("filter_defaults").and_then(Value::as_object) {
             for (field, value) in defaults {
-                let is_boolean = value.is_boolean();
                 push_record(
                     &mut sets,
                     "EntityFilterDefaultSet",
                     id_for("EntityFilterDefaultSet", &format!("{name}/{field}")),
                     json!({
                         "field": field,
-                        "value": if is_boolean { value.to_string() } else { value.as_str().unwrap_or_default().to_string() },
-                        "is_boolean": is_boolean,
+                        "value": value.as_str().map_or_else(|| value.to_string(), str::to_string),
                         "entity_ID": entity_id,
                     }),
                 );
@@ -1011,12 +1047,14 @@ impl EntitySet<'_> {
                 continue;
             };
             let value = text(filter, "value").unwrap_or_default();
-            let value = if filter
-                .get("is_boolean")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-            {
-                match value.parse::<bool>() {
+            let is_boolean = self
+                .0
+                .records("FieldSet")
+                .iter()
+                .find(|f| text(f, "entity_ID") == Some(entity_id) && text(f, "name") == Some(field))
+                .is_some_and(|f| text(f, "type") == Some("Edm.Boolean"));
+            let value = if is_boolean {
+                match value.trim().to_lowercase().parse::<bool>() {
                     Ok(value) => json!(value),
                     Err(_) => {
                         return Err(StoreError::Conflict(format!(
@@ -1928,6 +1966,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
         .validate_search_fields()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Suchfelder: {e}")))?;
     dictionary
+        .validate_filter_defaults()
+        .map_err(|e| StoreError::Conflict(format!("ungueltige Filtervorbelegung: {e}")))?;
+    dictionary
         .validate_title_fields()
         .map_err(|e| StoreError::Conflict(format!("ungueltiges Titelfeld: {e}")))?;
     dictionary
@@ -2234,6 +2275,7 @@ impl DataStore for DdicStore {
                 }
             }
         }
+        link_filter_value_lists(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
             RelationSet::fill_navigation_names(&mut next)?;
             let json = build(&inner.base, &next)?;
@@ -3044,6 +3086,58 @@ mod tests {
                 .count("FieldSet", &ODataQuery::new())
                 .await,
             0
+        );
+    }
+
+    #[tokio::test]
+    async fn filter_default_follows_type_and_value_list_of_its_field() {
+        const LIST: &str = "debaebd2-8b12-405d-a582-5565c83f0061";
+        let directory = TempDir::new().unwrap();
+        let path = directory.path().join("ddic.json");
+        let base = json!({
+            "packages": [{"name": "test"}],
+            "entities": [{"name": "Order", "package": "test", "type_name_plural": "Orders",
+                "fields": [
+                    {"Atom": {"name": "active", "label": "A", "edm_type": "Edm.Boolean"}},
+                    {"Atom": {"name": "status", "label": "S", "edm_type": "Edm.String",
+                        "value_list": {"FieldValueList": {"list_id": LIST, "prefer_dialog": false}}}}],
+                "filter_defaults": {"active": true}}],
+            "relationships": [], "apps": [],
+            "value_lists": [{"id": LIST, "name": "Status", "values": [{"code": "open", "label": "Offen", "sort": 0}]}]
+        });
+        std::fs::write(&path, base.to_string()).unwrap();
+        let store = DdicStore::open(&path).unwrap();
+        let defaults = store
+            .get_collection("EntityFilterDefaultSet", &ODataQuery::new())
+            .await
+            .unwrap();
+        assert_eq!(defaults[0].get("value"), Some(json!("true")));
+        assert_eq!(
+            defaults[0].get("value_list_ID"),
+            Some(json!(Uuid::nil().to_string()))
+        );
+
+        let entity = defaults[0].get("entity_ID").unwrap();
+        let create = |value: &str| json!({"entity_ID": entity, "field": "status", "value": value});
+        let error = store
+            .create_entity("EntityFilterDefaultSet", &create("Offen"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("erlaubt: open"), "{error}");
+        store
+            .create_entity("EntityFilterDefaultSet", &create("open"))
+            .await
+            .unwrap();
+        let defaults = store
+            .get_collection("EntityFilterDefaultSet", &ODataQuery::new())
+            .await
+            .unwrap();
+        assert_eq!(defaults[1].get("value_list_ID"), Some(json!(LIST)));
+        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            disk["entities"][0]["filter_defaults"],
+            json!({"active": true, "status": "open"})
         );
     }
 

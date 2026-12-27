@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::entity_spec::{DEFAULT_TITLE_FIELD, FacetSpec};
+use crate::entity_spec::{DEFAULT_TITLE_FIELD, FacetSpec, FilterDefault, ValueListFilter};
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{AtomValueList, EntitySpec, FieldSpec, Relationship, app::App, package::Package};
 use tracing::*;
@@ -257,12 +257,34 @@ impl DataDictionary {
             .field(FieldSpec::atom("width", "Width", "Edm.String"))
             .field(fixed_value_field("priority", "Priority", "PrioritySet"))
             .without_audit();
-        let filter_default_ent =
+        // Die Wertehilfe zeigt nur die Festwerte des gewaehlten Felds. Dessen Liste traegt der
+        // Designer-Store in `value_list_ID` ein; nach Aenderung von `field` laedt FE sie nach.
+        let mut default_field = FieldSpec::atom("field", "Field", "Edm.String");
+        if let FieldSpec::Atom { side_effects, .. } = &mut default_field {
+            side_effects.push("value_list_ID".into());
+        }
+        let mut default_values =
+            AtomValueList::entity_ref("ValueSet", "value", Some("label")).dialog();
+        if let AtomValueList::EntityRef { filters, .. } = &mut default_values {
+            filters.push(ValueListFilter {
+                local_property: "value_list_ID".into(),
+                target_property: "list_ID".into(),
+            });
+        }
+        let mut filter_default_ent =
             EntitySpec::new("EntityFilterDefault", core.name(), "Filter Defaults")
-                .field(FieldSpec::atom("field", "Field", "Edm.String"))
-                .field(FieldSpec::atom("value", "Value", "Edm.String"))
-                .field(FieldSpec::bool_field("is_boolean", "Boolean Value"))
+                .field(default_field)
+                .field(
+                    FieldSpec::atom("value", "Value", "Edm.String").with_value_list(default_values),
+                )
+                .field(FieldSpec::atom("value_list_ID", "Value List", "Edm.Guid").computed())
                 .without_audit();
+        filter_default_ent.add_facet(FacetSpec::new(
+            "General",
+            None,
+            None,
+            vec!["field".into(), "value".into()],
+        ));
         let selection_field_ent =
             EntitySpec::new("EntitySelectionField", core.name(), "Selection Fields")
                 .field(FieldSpec::atom("field", "Field", "Edm.String"))
@@ -786,6 +808,69 @@ impl DataDictionary {
                     "Beziehung '{}': Angabe fehlt: {}",
                     relationship.name(),
                     missing.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Filtervorbelegung aufloesen: gefilterte Spalte und deren Wert. Bei Feldern mit
+    /// Festwertliste steht in `ddic.json` der Code; gefiltert wird ueber den Fremdschluessel.
+    pub fn resolve_filter_default(
+        &self,
+        entity: &EntitySpec,
+        field: &str,
+        value: &FilterDefault,
+    ) -> Result<(String, FilterDefault), String> {
+        let ctx = format!("{}.filter_defaults '{field}'", entity.name());
+        let target = match entity.field_by_name(field) {
+            None => return Err(format!("{ctx}: Feld existiert nicht")),
+            Some(FieldSpec::Atom { .. } | FieldSpec::Measure { .. }) => {
+                return Ok((field.to_string(), value.clone()));
+            }
+            Some(FieldSpec::Lookup { entity, .. }) => entity,
+        };
+        let list = self
+            .value_lists
+            .iter()
+            .find(|list| list.name() == target)
+            .ok_or_else(|| format!("{ctx}: Verknuepfungen lassen sich nicht vorbelegen"))?;
+        let entry = match value {
+            FilterDefault::Text(code) => list.values().iter().find(|v| v.code() == code),
+            FilterDefault::Flag(_) => None,
+        }
+        .ok_or_else(|| {
+            let codes: Vec<&str> = list.values().iter().map(|v| v.code()).collect();
+            format!(
+                "{ctx}: Wert nicht in Festwertliste '{}', erlaubt: {}",
+                list.name(),
+                codes.join(", ")
+            )
+        })?;
+        let key = if list.code_key() {
+            entry.code().to_string()
+        } else {
+            value_list::entry_id(list.id(), entry.code()).to_string()
+        };
+        Ok((self.fk_column(target, field), FilterDefault::Text(key)))
+    }
+
+    /// `filter_defaults` pruefen. Setzt [`Self::apply_value_list_lookups`] voraus.
+    pub fn validate_filter_defaults(&self) -> Result<(), String> {
+        for entity in &self.entities {
+            for (field, value) in &entity.filter_defaults {
+                self.resolve_filter_default(entity, field, value)?;
+                let Some(FieldSpec::Atom { edm_type, .. }) = entity.field_by_name(field) else {
+                    continue;
+                };
+                let expected = match (edm_type == "Edm.Boolean", value) {
+                    (true, FilterDefault::Text(_)) => "true oder false (ohne Anfuehrungszeichen)",
+                    (false, FilterDefault::Flag(_)) => "Text",
+                    _ => continue,
+                };
+                return Err(format!(
+                    "{}.filter_defaults '{field}': erwartet {expected}",
+                    entity.name()
                 ));
             }
         }
@@ -1455,6 +1540,8 @@ mod list_view_tests;
 #[cfg(test)]
 mod value_list_tests;
 
+#[cfg(test)]
+mod filter_default_tests;
 #[cfg(test)]
 mod primary_key_tests;
 #[cfg(test)]

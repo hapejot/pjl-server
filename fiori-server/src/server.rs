@@ -449,6 +449,8 @@ fn load_dictionary(
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Suchfelder: {e}", file.label))?;
     ddic.validate_title_fields()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltiges Titelfeld: {e}", file.label))?;
+    ddic.validate_filter_defaults()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltige Filtervorbelegung: {e}", file.label))?;
     ddic.validate_action_conditions()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Aktion: {e}", file.label))?;
     ddic.facet_searches()

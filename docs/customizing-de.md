@@ -99,6 +99,18 @@ automatisch ausgeblendet.
   schreibt beim Start eine Warnung ins Protokoll.
 * `title_field` ist auch im Overlay und im Designer („Title Field“) möglich.
 
+### Filter-Vorbelegung (`filter_defaults`)
+
+```json
+"filter_defaults": { "name": "Demo", "active": true, "status": "open" }
+```
+
+* Der Wert richtet sich nach dem Feld: Text für `Edm.String`, `true`/`false` für `Edm.Boolean`. Bei einem
+  Feld mit Festwertliste steht hier der **Code** des Eintrags; der Server übersetzt ihn in den Schlüssel.
+* Unbekannte Felder und Codes sowie unpassende Typen verhindern das Speichern und den Start mit einer Meldung.
+* Je Feld ist ein Wert möglich. Verknüpfungen auf andere Entitäten lassen sich nicht vorbelegen.
+* Im Designer („Filter Defaults“) bietet „Value“ die Werte der Festwertliste des gewählten Felds an.
+
 ### Suchfeld (`$search`)
 
 Das Suchfeld über Listen und in Wertehilfe-Dialogen durchsucht ohne weitere Angabe alle eigenen

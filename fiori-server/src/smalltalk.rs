@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use data_store::{DataRecord, EntityKey, StoreError};
+use data_store::{DataRecord, EntityKey, ReadHooks, StoreError};
 use odata::query::ODataQuery;
 use serde_json::{Value, json};
 use smalltalk_hooks::{SmalltalkError, SmalltalkHooks};
@@ -128,6 +128,11 @@ impl SmalltalkHook {
 
 #[async_trait::async_trait]
 impl Hook for SmalltalkHook {
+    fn read_hooks(&self, set_name: &str) -> ReadHooks {
+        let (before, after) = self.hooks.read_events(script_entity(set_name));
+        ReadHooks { before, after }
+    }
+
     async fn before(
         &self,
         store: &Extender,

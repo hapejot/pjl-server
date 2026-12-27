@@ -202,12 +202,17 @@ impl ScriptHooks {
 
     /// Prueft, ob eine Aktion im Skript der Entitaet vorhanden ist.
     pub fn has_action(&self, entity: &str, name: &str) -> bool {
+        self.has_function(entity, &format!("action_{name}"))
+    }
+
+    /// Prueft, ob das Skript der Entitaet die Funktion enthaelt.
+    pub fn has_function(&self, entity: &str, name: &str) -> bool {
         self.inner
             .scripts
             .read()
             .unwrap()
             .get(entity)
-            .is_some_and(|script| script.functions.contains(&format!("action_{name}")))
+            .is_some_and(|script| script.functions.contains(name))
     }
 
     /// Fuehrt eine Aktion aus und liefert deren Patch fuer den gebundenen Satz.

@@ -17,6 +17,7 @@ use data_store::{
 };
 use deadpool_postgres::GenericClient;
 use deadpool_postgres::{Object, Pool};
+use odata::apply::Grouping;
 use odata::query::{Expr, ODataQuery};
 use relational_core::ddl::{
     self, quote, DRAFT_ADMIN_COLUMN, DRAFT_ADMIN_TABLE, DRAFT_MESSAGES_COLUMN,
@@ -1114,6 +1115,37 @@ impl DataStore for PostgresStore {
             }
         }
         Ok(records)
+    }
+
+    async fn aggregate(
+        &self,
+        set_name: &str,
+        query: &ODataQuery,
+        grouping: &Grouping,
+    ) -> Result<Vec<Value>, StoreError> {
+        let schema = self.entity_set(set_name)?;
+        let set = schema.set(set_name).expect("geprueft");
+        let mut sql = Translator::new(set, self.dialect())
+            .with_schema(&schema)
+            .shadow_drafts();
+        if let Some(filter) = &query.filter {
+            sql = sql.filter(filter);
+        }
+        let sql = sql.build_aggregate(grouping, query)?;
+
+        let client = conn!(self);
+        let bound = bind(&sql.params);
+        let rows = sqltrace::query(&client, &sql.text, &as_refs(&bound))
+            .await
+            .map_err(|e| sql_err!(Metadata, format!("{} in {}", pg(&e), sql.text)))?;
+        rows.iter()
+            .map(|row| {
+                let values = (0..sql.columns.len())
+                    .map(|at| from_postgres(row, at))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(sql.row(values))
+            })
+            .collect()
     }
 
     /// `SELECT COUNT(*)` mit denselben Bedingungen wie `$filter`. Es werden

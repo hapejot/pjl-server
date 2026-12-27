@@ -919,3 +919,163 @@ macro_rules! conformance_tests {
         )+
     };
 }
+
+/// `$apply` auf den relationalen Stores: Zaehlung ueber die Positionen, mit Pfaden zum Auftrag
+/// und zum Kunden. Die uebrigen Stores koennen das nicht und nehmen nicht teil.
+pub async fn aggregates(store: &dyn DraftDataStore) {
+    use odata::apply::Apply;
+    use odata::query::SortDirection::{Asc, Desc};
+
+    for (id, name) in [(100, "Anna"), (101, "Bert")] {
+        let customer = json!({"ID": uuid(id), "IsActiveEntity": true, "Name": name});
+        store.create_entity(CUSTOMERS, &customer).await.unwrap();
+    }
+    // Auftrag, Kunde, Status, Materialien
+    for (order, customer, status, materials) in [
+        (1, 100, Some("Neu"), &["rot", "blau"][..]),
+        (2, 101, Some("Neu"), &["rot", "rot", "gelb"]),
+        (3, 100, None, &["rot", "blau", "gelb"]),
+    ] {
+        let record = json!({"ID": uuid(order), "IsActiveEntity": true, "Amount": order,
+                            "Customer_ID": uuid(customer), "Status": status});
+        store.create_entity(ORDERS, &record).await.unwrap();
+        for (at, material) in materials.iter().enumerate() {
+            let item = json!({"ID": uuid(order * 1000 + at), "IsActiveEntity": true,
+                              "Order_ID": uuid(order), "Material": material, "Qty": at + 1});
+            store.create_entity(ITEMS, &item).await.unwrap();
+        }
+    }
+    // Ein Entwurf aendert Auftrag 3 und eine Position.
+    store.draft_edit(ORDERS, &active(3)).await.expect("Entwurf");
+    store
+        .patch_entity(ORDERS, &draft(3), &json!({"Customer_ID": uuid(101)}))
+        .await
+        .unwrap();
+    store
+        .patch_entity(ITEMS, &draft(3000), &json!({"Material": "schwarz"}))
+        .await
+        .unwrap();
+
+    let run = |set: &'static str, apply: String, order: &'static [(&str, _)], top: Option<u32>| async move {
+        let apply = Apply::parse(&apply).unwrap_or_else(|e| panic!("{apply}: {e}"));
+        let mut query = ODataQuery::new();
+        query.filter = apply.filter;
+        query.top = top;
+        for (property, direction) in order {
+            query = query.order_by(property, *direction);
+        }
+        store.aggregate(set, &query, &apply.grouping).await
+    };
+
+    // Zaehlung je Material; die Gruppenfelder entscheiden bei Gleichstand.
+    let colors = "groupby((Material),aggregate($count as n,Order_ID with countdistinct as orders,\
+                  Qty with max as most))";
+    let rows = run(
+        ITEMS,
+        format!("filter(IsActiveEntity eq true)/{colors}"),
+        &[("n", Desc)],
+        None,
+    );
+    assert_eq!(
+        rows.await.unwrap(),
+        [
+            json!({"Material": "rot", "n": 4, "orders": 3, "most": 2}),
+            json!({"Material": "blau", "n": 2, "orders": 2, "most": 2}),
+            json!({"Material": "gelb", "n": 2, "orders": 2, "most": 3}),
+        ]
+    );
+    // Ohne Filter auf aktive Saetze verdeckt der Entwurf seinen Zwilling.
+    let rows = run(
+        ITEMS,
+        "groupby((Material),aggregate($count as n))".into(),
+        &[("n", Desc)],
+        Some(1),
+    );
+    assert_eq!(rows.await.unwrap(), [json!({"Material": "rot", "n": 3})]);
+
+    // Pfade: aktive Saetze gehoeren zum aktiven Auftrag, nicht zu dessen Entwurf.
+    let names = "groupby((Order/Customer_ID,Order/Customer/Name),aggregate($count as n))";
+    let rows = run(
+        ITEMS,
+        format!("filter(IsActiveEntity eq true)/{names}"),
+        &[("Order/Customer/Name", Desc)],
+        None,
+    );
+    assert_eq!(
+        rows.await.unwrap(),
+        [
+            json!({"Order": {"Customer_ID": uuid(101).to_string(), "Customer": {"Name": "Bert"}}, "n": 3}),
+            json!({"Order": {"Customer_ID": uuid(100).to_string(), "Customer": {"Name": "Anna"}}, "n": 5}),
+        ]
+    );
+
+    // Facetten: Materialien der Auftraege, die auch ein blaues haben.
+    let having_blue = "Order/_Items/any(i:i/Material eq 'blau')";
+    for filter in [
+        format!("IsActiveEntity eq true and {having_blue}"),
+        // Nicht als Join uebersetzbar.
+        format!("IsActiveEntity eq true and ({having_blue} or Material eq 'keins')"),
+    ] {
+        let rows = run(
+            ITEMS,
+            format!("filter({filter} and Material ne 'blau')/groupby((Material),aggregate(Order_ID with countdistinct as n))"),
+            &[("n", Desc)],
+            None,
+        );
+        assert_eq!(
+            rows.await.unwrap(),
+            [
+                json!({"Material": "rot", "n": 2}),
+                json!({"Material": "gelb", "n": 1}),
+            ],
+            "{filter}"
+        );
+    }
+    let mut query = ODataQuery::new();
+    query.filter = Some(Expr::parse(&format!("IsActiveEntity eq true and {having_blue}")).unwrap());
+    let items = store.get_collection(ITEMS, &query).await.unwrap();
+    assert_eq!(items.len(), 5, "Lambda ueber einen Pfad auch in $filter");
+
+    // Gesamtwerte, leere Gruppen und Bedingungen auf null.
+    let rows = run(
+        ORDERS,
+        "filter(IsActiveEntity eq true and Status eq null)/aggregate($count as n,Amount with min as m)".into(),
+        &[],
+        None,
+    );
+    assert_eq!(rows.await.unwrap(), [json!({"n": 1, "m": 3})]);
+    let rows = run(
+        ORDERS,
+        "filter(Amount gt 99)/aggregate(Amount with max as m)".into(),
+        &[],
+        None,
+    );
+    assert_eq!(rows.await.unwrap(), [json!({"m": null})]);
+    let rows = run(
+        ORDERS,
+        "filter(IsActiveEntity eq true)/groupby((Status))".into(),
+        &[("Status", Asc)],
+        None,
+    );
+    assert_eq!(
+        rows.await.unwrap(),
+        [json!({"Status": null}), json!({"Status": "Neu"})]
+    );
+
+    // Fehler statt falscher Zahlen.
+    for (apply, order) in [
+        ("groupby((Fehlt))", &[][..]),
+        ("groupby((_Items/Material))", &[]),
+        (
+            "groupby((IsActiveEntity),aggregate(IsActiveEntity with max as m))",
+            &[],
+        ),
+        (
+            "groupby((Status),aggregate($count as n))",
+            &[("Amount", Asc)],
+        ),
+    ] {
+        let result = run(ORDERS, apply.into(), order, None).await;
+        assert!(result.is_err(), "{apply}: {result:?}");
+    }
+}

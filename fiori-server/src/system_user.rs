@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use chrono::{SecondsFormat, Utc};
-use data_store::{DataRecord, DraftDataStore, EntityKey, StoreError};
+use data_store::{DataRecord, DraftDataStore, EntityKey, ReadHooks, StoreError};
 use odata::query::ODataQuery;
 use serde_json::{Value, json};
 use spec::system_user::{
@@ -283,6 +283,11 @@ fn audit_patch(value: &mut Value, actor: Uuid) {
 
 #[async_trait::async_trait]
 impl Hook for SystemUserHook {
+    /// `before_read` prueft nur den Benutzer und laesst die Abfrage unveraendert.
+    fn read_hooks(&self, _set_name: &str) -> ReadHooks {
+        ReadHooks::default()
+    }
+
     async fn before(
         &self,
         store: &Extender,

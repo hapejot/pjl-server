@@ -26,6 +26,10 @@ impl ExampleHook {
 
 #[async_trait::async_trait]
 impl Hook for ExampleHook {
+    fn read_hooks(&self, _set_name: &str) -> data_store::ReadHooks {
+        Default::default()
+    }
+
     async fn after(
         &self,
         store: &Extender,
@@ -91,6 +95,10 @@ struct RejectDraftPrepare;
 
 #[async_trait::async_trait]
 impl Hook for RejectDraftPrepare {
+    fn read_hooks(&self, _set_name: &str) -> data_store::ReadHooks {
+        Default::default()
+    }
+
     async fn before_with_current(
         &self,
         _store: &Extender,
@@ -131,6 +139,10 @@ struct CurrentRecordsHook {
 
 #[async_trait::async_trait]
 impl Hook for CurrentRecordsHook {
+    fn read_hooks(&self, _set_name: &str) -> data_store::ReadHooks {
+        Default::default()
+    }
+
     async fn before_with_current(
         &self,
         _store: &Extender,

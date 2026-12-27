@@ -470,6 +470,8 @@ struct Inner {
 
 /// Praefix fuer Methoden der Klassenseite in `Inner::handlers`.
 const CLASS_SIDE: &str = "class ";
+const BEFORE_READ: &[&str] = &["class beforeRead:", "beforeRead:"];
+const AFTER_READ_LIST: &[&str] = &["afterRead:", "class afterReadList:"];
 const CLASS_EVENTS: [&str; 2] = ["beforeRead:", "afterReadList:"];
 const EVENTS: [&str; 14] = [
     "beforeCreate:",
@@ -703,7 +705,7 @@ impl SmalltalkHooks {
         key: Option<serde_json::Value>,
         query: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.handles(entity, &["class beforeRead:", "beforeRead:"]) {
+        if !self.handles(entity, BEFORE_READ) {
             return Ok(());
         }
         let kind = if key.is_some() { "entity" } else { "list" };
@@ -725,7 +727,7 @@ impl SmalltalkHooks {
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
         let methods: &[&str] = match kind {
-            "list" => &["afterRead:", "class afterReadList:"],
+            "list" => AFTER_READ_LIST,
             _ => &["afterRead:"],
         };
         if !self.handles(entity, methods) {
@@ -802,6 +804,14 @@ impl SmalltalkHooks {
                 "{entity}.{method} muss den Pfad als Text liefern"
             ))),
         }
+    }
+
+    /// Reagiert das Skript vor bzw. nach dem Lesen von Listen?
+    pub fn read_events(&self, entity: &str) -> (bool, bool) {
+        (
+            self.handles(entity, BEFORE_READ),
+            self.handles(entity, AFTER_READ_LIST),
+        )
     }
 
     /// Reagiert das Skript auf mindestens eine der Methoden?

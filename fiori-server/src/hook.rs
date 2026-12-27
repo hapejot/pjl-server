@@ -5,8 +5,9 @@ use thiserror::Error;
 use tracing::debug;
 
 use data_store::{
-    DataRecord, DataStore, DraftDataStore, EntityKey, Navigation, StoreError, WriteOp,
+    DataRecord, DataStore, DraftDataStore, EntityKey, Navigation, ReadHooks, StoreError, WriteOp,
 };
+use odata::apply::Grouping;
 use odata::query::ODataQuery;
 
 /// Bestehende Datensaetze mit derselben ID fuer einen Before-Hook.
@@ -138,6 +139,10 @@ pub trait Hook: Send + Sync {
         let _ = (store, set_name, records);
         Ok(())
     }
+
+    /// Aendert der Hook Lesezugriffe auf das Set? Ohne Standard, damit kein Hook Saetze ausblendet,
+    /// die in Kennzahlen (`$apply`) trotzdem mitzaehlen.
+    fn read_hooks(&self, set_name: &str) -> ReadHooks;
 
     /// Einzelne Property-Lesung (`$value`), einmal pro Request.
     async fn after_property(
@@ -411,6 +416,44 @@ impl DataStore for Extender {
         self.inner.count(set_name, query).await
     }
 
+    /// `before_read` wie beim Lesen einer Liste; uebernommen wird davon der Filter. Sortierung und
+    /// Seitenauswahl gelten den Gruppen, nicht den Saetzen.
+    async fn aggregate(
+        &self,
+        set_name: &str,
+        query: &ODataQuery,
+        grouping: &Grouping,
+    ) -> Result<Vec<Value>, StoreError> {
+        if self.hook.read_hooks(set_name).after {
+            return Err(StoreError::Unsupported(format!(
+                "$apply: '{set_name}' wird beim Lesen veraendert"
+            )));
+        }
+        let mut read = ODataQuery {
+            filter: query.filter.clone(),
+            ..Default::default()
+        };
+        self.hook
+            .before_read(self, set_name, None, &mut read)
+            .await?;
+        let query = ODataQuery {
+            filter: read.filter,
+            ..query.clone()
+        };
+        self.inner.aggregate(set_name, &query, grouping).await
+    }
+
+    fn read_hooks(&self, set_name: &str) -> ReadHooks {
+        let (own, inner) = (
+            self.hook.read_hooks(set_name),
+            self.inner.read_hooks(set_name),
+        );
+        ReadHooks {
+            before: own.before || inner.before,
+            after: own.after || inner.after,
+        }
+    }
+
     async fn read_entity(
         &self,
         set_name: &str,
@@ -658,6 +701,10 @@ pub struct DefaultHook;
 
 #[async_trait::async_trait]
 impl Hook for DefaultHook {
+    fn read_hooks(&self, _set_name: &str) -> ReadHooks {
+        ReadHooks::default()
+    }
+
     async fn before(
         &self,
         store: &Extender,

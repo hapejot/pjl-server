@@ -13,7 +13,8 @@ pub mod conformance;
 #[cfg(any(test, feature = "debug-tools"))]
 pub use datastore::DataStoreDebugExt;
 pub use datastore::{
-    DataRecord, DataStore, DraftAction, DraftAdministrativeData, DraftMessage, Navigation, WriteOp,
+    DataRecord, DataStore, DraftAction, DraftAdministrativeData, DraftMessage, Navigation,
+    ReadHooks, WriteOp,
 };
 pub use error::StoreError;
 pub use key::EntityKey;

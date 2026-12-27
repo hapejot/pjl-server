@@ -24,6 +24,7 @@ use tracing::*;
 
 use crate::AppState;
 
+mod aggregate;
 mod metadata;
 use metadata::metadata;
 
@@ -873,7 +874,11 @@ async fn get_handler(
                 .into_response();
         }
     };
-    match resolve_get_path(&state, &query, &path_struct.segments).await {
+    let result = match params.get("$apply") {
+        Some(raw) => aggregate::resolve(&state, &params, query, &path_struct.segments, raw).await,
+        None => resolve_get_path(&state, &query, &path_struct.segments).await,
+    };
+    match result {
         Ok(result) => result.into_response(),
         Err(e) => e.into_response(),
     }

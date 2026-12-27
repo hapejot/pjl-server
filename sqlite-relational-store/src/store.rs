@@ -13,6 +13,7 @@ use data_store::{
     json_to_param, param_to_json, DataRecord, DataStore, DraftDataStore, EntityKey, Navigation,
     SqlParam, StoreError,
 };
+use odata::apply::Grouping;
 use odata::query::{Expr, ODataQuery};
 use rusqlite::backup::Backup;
 use rusqlite::functions::FunctionFlags;
@@ -1046,6 +1047,39 @@ impl DataStore for RelationalStore {
             }
         }
         Ok(records)
+    }
+
+    async fn aggregate(
+        &self,
+        set_name: &str,
+        query: &ODataQuery,
+        grouping: &Grouping,
+    ) -> Result<Vec<Value>, StoreError> {
+        let schema = self.entity_set(set_name)?;
+        let set = schema.set(set_name).expect("geprueft");
+        let mut sql = Translator::new(set, self.dialect())
+            .with_schema(&schema)
+            .shadow_drafts();
+        if let Some(filter) = &query.filter {
+            sql = sql.filter(filter);
+        }
+        let sql = sql.build_aggregate(grouping, query)?;
+        debug!("aggregate: {}", sql.text);
+
+        let conn = self.conn.lock().expect("connection lock");
+        let mut stmt = conn.prepare(&sql.text).map_err(|e| sql_err!(Metadata, e))?;
+        let mut rows = stmt
+            .query(params_from_iter(sql.params.iter().map(to_sqlite)))
+            .map_err(|e| sql_err!(Metadata, e))?;
+        let mut result = vec![];
+        while let Some(row) = rows.next().map_err(|e| sql_err!(Metadata, e))? {
+            let values = (0..sql.columns.len())
+                .map(|at| row.get_ref(at).map(from_sqlite))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| sql_err!(Metadata, e))?;
+            result.push(sql.row(values));
+        }
+        Ok(result)
     }
 
     async fn count(&self, set_name: &str, query: &ODataQuery) -> usize {

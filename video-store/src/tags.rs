@@ -1,13 +1,10 @@
-//! Tag-Facetten und Trefferliste fuer die Video-Oberflaeche. Alle Abfragen laufen
+//! Tag-Facetten fuer die Video-Oberflaeche; die Trefferliste kommt ueber OData. Alle Abfragen laufen
 //! direkt als SQL gegen die PostgreSQL-Datenbank, es gibt keinen Speicher-Index.
 //!
 //! * `GET /ext/video/tags/facets?selected=<id>,<id>&top=20&q=<text>`
 //!   liefert `{ "matches": n, "tags": [{ "id", "name", "count" }] }`.
 //!   `matches` ist die Anzahl Videos mit allen gewaehlten Tags, `tags` die
 //!   uebrigen Tags mit mindestens einem Treffer, absteigend nach Trefferzahl.
-//! * `GET /ext/video/tags/videos?selected=..&skip=0&top=100`
-//!   liefert `{ "count": n, "value": [{ "ID", "name", "duration_seconds" }] }`,
-//!   sortiert nach Name.
 //! * Gezaehlt werden nur aktive, sichtbare Tags und aktive, nicht geloeschte Videos.
 //! * `400` bei unbekannter Tag-ID, `503` ohne PostgreSQL-Store.
 //!
@@ -20,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use axum::{
     extract::{Query, State},
-    http::{header, StatusCode},
+    http::StatusCode,
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
@@ -35,8 +32,6 @@ use tracing::error;
 
 const DEFAULT_TOP: usize = 20;
 const MAX_TOP: usize = 200;
-const DEFAULT_LIST: usize = 100;
-const MAX_LIST: usize = 200;
 const TAG_CACHE_SECS: u64 = 60;
 
 /// Facette: Tag mit Trefferzahl.
@@ -84,11 +79,6 @@ impl Extension for VideoTagFacets {
         };
         Router::new()
             .route("/ext/video/tags/facets", get(facets))
-            .route("/ext/video/tags/videos", get(videos))
-            .route("/ext/video/tagsearch", get(search_page))
-            .route("/ext/video/tagsearch/", get(search_page))
-            .route("/ext/video/tagsearch/index.html", get(search_page))
-            .route("/ext/video/tagsearch/App.js", get(search_app))
             .with_state(Arc::new(FacetState {
                 pool,
                 ranking: Mutex::new(None),
@@ -111,28 +101,6 @@ fn build_pool(url: &str) -> anyhow::Result<Pool> {
 struct FacetState {
     pool: Option<Pool>,
     ranking: Mutex<Option<(Instant, Arc<Ranking>)>>,
-}
-
-const SEARCH_PAGE: &str = include_str!("../tagsearch/index.html");
-const SEARCH_APP: &str = include_str!("../tagsearch/App.js");
-
-async fn search_page() -> Response {
-    (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        SEARCH_PAGE,
-    )
-        .into_response()
-}
-
-async fn search_app() -> Response {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        SEARCH_APP,
-    )
-        .into_response()
 }
 
 fn parse_selected(q: &HashMap<String, String>) -> Vec<String> {
@@ -251,84 +219,6 @@ async fn ranking(
     *cache = Some((Instant::now(), result.clone()));
     crate::status::tag_cache_refreshed();
     Ok(result)
-}
-
-/// Trefferliste: `GET /ext/video/tags/videos?selected=..&skip=0&top=100`
-async fn videos(
-    State(st): State<Arc<FacetState>>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let Some(pool) = st.pool.as_ref() else {
-        return error_response(StatusCode::SERVICE_UNAVAILABLE, "no postgres store");
-    };
-    let selected = parse_selected(&q);
-    let skip = parse_usize(&q, "skip", 0, usize::MAX) as i64;
-    let top = parse_usize(&q, "top", DEFAULT_LIST, MAX_LIST).max(1) as i64;
-    let client = match pool.get().await {
-        Ok(c) => c,
-        Err(e) => return internal(e),
-    };
-    if let Err(resp) = check_selection(&client, &selected).await {
-        return resp;
-    }
-
-    let (count, rows) = if selected.is_empty() {
-        let total = match ranking(&st, &client).await {
-            Ok(r) => r.total,
-            Err(resp) => return resp,
-        };
-        let rows = sqltrace::query(
-            &client,
-            r#"SELECT v."ID", v."name", CAST(NULLIF(v."duration_seconds", '') AS double precision)
-               FROM "VideoSet" v
-               WHERE v."IsActiveEntity" AND v."deleted_at" IS NULL
-               ORDER BY v."name" COLLATE "C", v."ID"
-               LIMIT $1 OFFSET $2"#,
-            &[&top, &skip],
-        )
-        .await;
-        (total, rows)
-    } else {
-        let n = selected.len() as i64;
-        let count = sqltrace::query_one(
-            &client,
-            &format!("WITH {MATCHED_CTE} SELECT COUNT(*) FROM matched"),
-            &[&selected, &n],
-        )
-        .await
-        .map(|r| r.get::<_, i64>(0));
-        let count = match count {
-            Ok(c) => c,
-            Err(e) => return internal(e),
-        };
-        let rows = sqltrace::query(
-            &client,
-            &format!(
-                r#"WITH {MATCHED_CTE}
-                   SELECT v."ID", v."name", CAST(NULLIF(v."duration_seconds", '') AS double precision)
-                   FROM "VideoSet" v JOIN matched m ON m.vid = v."ID"
-                   WHERE v."IsActiveEntity"
-                   ORDER BY v."name" COLLATE "C", v."ID"
-                   LIMIT $3 OFFSET $4"#
-            ),
-            &[&selected, &n, &top, &skip],
-        )
-        .await;
-        (count, rows)
-    };
-    let rows = match rows {
-        Ok(r) => r,
-        Err(e) => return internal(e),
-    };
-    Json(json!({
-        "count": count,
-        "value": rows.iter().map(|r| json!({
-            "ID": r.get::<_, String>(0),
-            "name": r.get::<_, Option<String>>(1),
-            "duration_seconds": r.get::<_, Option<f64>>(2),
-        })).collect::<Vec<Value>>(),
-    }))
-    .into_response()
 }
 
 /// Facetten: `GET /ext/video/tags/facets?selected=..&top=20&q=..`

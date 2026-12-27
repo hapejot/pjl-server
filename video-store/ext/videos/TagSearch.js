@@ -7,7 +7,7 @@
  *
  * Datenquellen (src/tags.rs):
  *   GET /ext/video/tags/facets?selected=<ids>&top=50&q=<text>
- *   GET /ext/video/tags/videos?selected=<ids>&skip&top=100
+ *   GET /Service/VideoSet mit $filter auf _VideoTags (Trefferliste, OData)
  *
  * Zustand im Modell "tagsearch", das die Controller-Erweiterung an die View haengt
  * (ext/videos/TagSearchController.controller.js). Veraltete Antworten werden ueber eine Laufnummer verworfen.
@@ -18,7 +18,7 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
     var TOP_FACETS = 50;
     var PAGE_SIZE = 100;
     var FACETS_URL = "/ext/video/tags/facets";
-    var VIDEOS_URL = "/ext/video/tags/videos";
+    var VIDEOS_URL = "/Service/VideoSet";
     var OBJECT_ROUTE = "VideoObjectPage";
     var SEMANTIC_OBJECT = "Video";   // Inbound-Intent aus fiori-server/src/flp.rs
     var SEMANTIC_ACTION = "Detail";   // Object-Page-Einstieg (ID-Pflichtparameter)
@@ -47,7 +47,7 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
         return fetch(url, { headers: { Accept: "application/json" } }).then(function (res) {
             if (!res.ok) {
                 return res.json().catch(function () { return {}; }).then(function (body) {
-                    throw new Error(body.error || ("HTTP " + res.status));
+                    throw new Error((body.error && body.error.message) || body.error || ("HTTP " + res.status));
                 });
             }
             return res.json();
@@ -56,6 +56,15 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
 
     function ids(list) {
         return list.length ? "&selected=" + list.map(encodeURIComponent).join(",") : "";
+    }
+
+    // Aktive, nicht geloeschte Videos mit allen gewaehlten Tags, nach Name sortiert.
+    function videosUrl(list, skip, top) {
+        var filter = ["IsActiveEntity eq true", "deleted_at eq null"].concat(list.map(function (id) {
+            return "_VideoTags/any(t:t/IsActiveEntity eq true and t/tag_ID eq " + id + ")";
+        }));
+        return VIDEOS_URL + "?$count=true&$select=ID,name,duration_seconds&$orderby=name,ID" +
+            "&$top=" + top + "&$skip=" + skip + "&$filter=" + encodeURIComponent(filter.join(" and "));
     }
 
     function refresh() {
@@ -97,9 +106,9 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
             });
     }
 
-    /* Trefferliste aus dem Index (nach Name sortiert, seitenweise). */
+    /* Trefferliste, seitenweise. */
     function loadResults(list, seq, skip, append) {
-        getJson(VIDEOS_URL + "?top=" + PAGE_SIZE + "&skip=" + skip + ids(list))
+        getJson(videosUrl(list, skip, PAGE_SIZE))
             .then(function (data) {
                 if (seq !== sequence) { return; }
                 var rows = (data.value || []).map(function (r) {
@@ -111,7 +120,7 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
                 });
                 var all = append ? model.getProperty("/results").concat(rows) : rows;
                 model.setProperty("/results", all);
-                model.setProperty("/hasMore", all.length < data.count);
+                model.setProperty("/hasMore", all.length < data["@odata.count"]);
             })
             .catch(function (err) {
                 if (seq !== sequence) { return; }
@@ -201,12 +210,12 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
         },
         // Alle Treffer der Auswahl (bis LIST_LIMIT) in die Standardliste uebernehmen.
         showInList: function () {
-            var url = VIDEOS_URL + "?top=" + LIST_LIMIT + "&skip=0" + ids(selected);
-            getJson(url)
+            getJson(videosUrl(selected, 0, LIST_LIMIT))
                 .then(function (data) {
                     var list = (data.value || []).map(function (r) { return r.ID; });
-                    if (data.count > list.length) {
-                        MessageToast.show("Nur die ersten " + list.length + " von " + data.count + " Videos uebernommen");
+                    var count = data["@odata.count"];
+                    if (count > list.length) {
+                        MessageToast.show("Nur die ersten " + list.length + " von " + count + " Videos uebernommen");
                     }
                     if (listHandler) { listHandler(list); }
                 })

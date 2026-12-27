@@ -2851,6 +2851,14 @@
       "name": "Video",
       "package": "video",
       "type_name_plural": "Videos",
+      "actions": [
+        {
+          "name": "convert",
+          "label": "Konvertieren",
+          "header": true,
+          "available_if": { "field": "is_streamable", "equals": false }
+        }
+      ],
       "fields": [
         {
           "Atom": {

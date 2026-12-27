@@ -712,40 +712,29 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
   sonst kann ein Client die Identität selbst vorgeben. Die Runtime darf außerdem nur über den
   Proxy erreichbar sein (kein direkter Port nach außen).
 
-### 10.13 Tag-Facetten (Index)
+### 10.13 Tag-Suche
 
-* `video-store/src/tag_index.rs`: In-Memory-Index. Pro Tag eine sortierte Video-Liste, pro Video
-  eine sortierte Tag-Liste. Die Auswahl ist UND-verknüpft. Facetten sind nur Tags mit mindestens
-  einem Treffer zur Auswahl, absteigend nach Trefferzahl.
-* `video-store/src/tags.rs`: Endpunkt `GET /ext/video/tags/facets?selected=<id>,<id>&top=20`.
-  Antwort `{ "matches": n, "tags": [{ "id", "name", "count" }] }`. `503` solange der Index lädt,
-  `400` bei unbekannter Tag-ID.
-* Tags mit `visible = false` werden beim Aufbau ausgeschlossen, samt ihren Zuordnungen. Sie
-  erscheinen nicht als Facette und sind nicht wählbar (`400`). Fehlt das Feld, gilt der Tag als sichtbar.
-* Der Index wird beim Start im Hintergrund aus `VideoTagSet` und `TagSet` aufgebaut. Änderungen
-  an Tag-Zuordnungen wirken erst nach Neustart.
-* Lasttest (100.000 Videos, 1,5 Mio Zuordnungen, Release): Aufbau ca. 2 s; Facetten ohne Auswahl
-  aus der vorberechneten Rangliste unter 1 ms; eine Auswahl ca. 10 ms; zwei Auswahl unter 1 ms.
-  Ausführen mit `cargo test -p video-store --release benchmark_production_scale -- --ignored --nocapture`.
+* Tab „Tag-Suche“ der Videoliste: `ext/videos/TagSearch.js` und `ext/videos/fragment/TagSearch.fragment.xml`.
+  Die Tag-Auswahl ist UND-verknüpft und verengt die angebotenen Tags.
+* **Trefferliste** über OData: `VideoSet` mit einer Bedingung `_VideoTags/any(...)` je gewähltem Tag,
+  sortiert nach Name, seitenweise.
+* **Facetten** (Tags mit Trefferzahl) über die eigene Route
+  `GET /ext/video/tags/facets?selected=<id>,<id>&top=20&q=<text>` (`src/tags.rs`), weil der Server kein
+  `$apply` kennt. Antwort `{ "matches": n, "tags": [{ "id", "name", "count" }] }`, `400` bei unbekannter
+  Tag-ID, `503` ohne PostgreSQL. Tags mit `visible = false` werden nicht angeboten.
+* **Laufzeit der Trefferliste** mit 100.000 Videos und 1,5 Mio Zuordnungen (PostgreSQL 17,
+  Debug-Build): 0,02 s bis 1,6 s je nach Häufigkeit der Tags.
 
-### 10.14 Tag-Suche (eigene Seite)
+### 10.14 Aktion „Konvertieren“
 
-* Seite: `/ext/video/tagsearch/` (`video-store/tagsearch/index.html`, `App.js`). Eigenständige
-  UI5-Anwendung mit sap.m, lädt UI5 vom CDN (`1.139.0`).
-* Tag-Auswahl (MultiComboBox) mit den Top-20-Facetten. Gewählte Tags bleiben sichtbar.
-  Die Auswahl ist UND-verknüpft. Jede Änderung lädt Facetten und Trefferliste neu.
-* Trefferliste über `GET /ext/video/tags/videos?selected=<ids>&skip=0&top=100`. Sortiert nach Name,
-  seitenweise (Button "Weitere Videos laden"). Vorschau je Zeile über `/ext/video/thumbnail/<ID>/0`.
-* **OData-Filter**: Der frühere Befund (über 120 s mit 2 Tags) gilt nicht mehr, seit der Store Indizes
-  auf den Fremdschlüsseln anlegt. Messung mit 100.000 Videos und 1,5 Mio Zuordnungen (PostgreSQL 17,
-  Debug-Build): `VideoSet` mit `_VideoTags/any(...)` 0,02 s bis 1,6 s, die eigene Route 0,02 s bis
-  0,8 s. Für die Trefferliste käme damit auch der Standard infrage, für die Facetten nicht.
-* Konsistenz: Trefferzahl der Liste und `matches` der Facetten kommen aus derselben Berechnung.
-* Die Seite ist vorerst nicht im Launchpad. Verlinkung ist ein offener Punkt.
+* Definition in `ddic.json` (`actions` am Video), Umsetzung in `scripts/Video.st`. Das Skript legt einen
+  `VideoJob` an; die Abarbeitung übernimmt der Agent.
+* `available_if` bietet die Aktion nur bei `is_streamable = false` an. Die Schnittstelle prüft dasselbe.
+* Mit offenem Entwurf zum Video wird die Aktion abgelehnt.
 
 ### 10.11 Grenzen
 
-* Fragmente und Routen sind zur Compile-Zeit eingebettet. Änderungen erfordern einen Rebuild.
+* Routen sind Code, Änderungen erfordern einen Rebuild. Fragmente, Module und Skripte liegen im Modellverzeichnis.
 * Der Designer-Modus kennt keine Erweiterungen; nur `video-runtime` und eigene Binaries mit
   `run_with`.
 * `thumbnail_index 0` ist Konvention für das "erste" Bild. Videos ohne diesen Index zeigen ein

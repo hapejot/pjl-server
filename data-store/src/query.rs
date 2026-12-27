@@ -3,6 +3,7 @@
 //! `$skip` und `$top` in jeder Implementierung identisch.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use odata::query::{Expr, ODataQuery, SortDirection};
 use serde_json::Value;
@@ -73,6 +74,29 @@ pub fn apply_paging(records: &mut Vec<DataRecord>, query: &ODataQuery) {
     if let Some(top) = query.top {
         records.truncate(top as usize);
     }
+}
+
+/// Wendet `$skip` und `$top` je Elternsatz an, fuer `$expand=nav($top=...)`: die
+/// Kinder aller Eltern liegen in einer Liste, `foreign_key` nennt den Elternsatz.
+/// Die Reihenfolge bleibt erhalten.
+pub fn apply_paging_per_parent(
+    records: &mut Vec<DataRecord>,
+    foreign_key: &str,
+    query: &ODataQuery,
+) {
+    if query.skip.is_none() && query.top.is_none() {
+        return;
+    }
+    let skip = query.skip.unwrap_or(0) as usize;
+    let top = query.top.map_or(usize::MAX, |top| top as usize);
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    records.retain(|record| {
+        let parent = record.get(foreign_key).unwrap_or(Value::Null).to_string();
+        let position = seen.entry(parent).or_default();
+        let keep = *position >= skip && *position - skip < top;
+        *position += 1;
+        keep
+    });
 }
 
 /// `$filter`, `$orderby`, `$skip`, `$top` in dieser Reihenfolge.

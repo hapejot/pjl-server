@@ -257,6 +257,9 @@ async fn search_and_filter_work_inside_expand() {
         ("$filter=name%20eq%20%27Test%27", vec!["Test"]),
         ("$search=plan;$filter=name%20eq%20%27Test%27", vec![]),
         ("$select=name", vec!["Plan", "Test"]),
+        ("$orderby=name%20desc;$top=1", vec!["Test"]),
+        ("$orderby=name;$skip=1;$top=5", vec!["Test"]),
+        ("$search=plan%20OR%20test;$orderby=name;$top=1", vec!["Plan"]),
     ] {
         let (status, body) = get(&state, &format!("{single}?$expand=_Tasks({options})")).await;
         assert_eq!(status, StatusCode::OK, "{options}: {body}");

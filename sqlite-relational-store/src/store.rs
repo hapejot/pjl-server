@@ -824,8 +824,10 @@ impl RelationalStore {
     }
 
     /// Laedt die Zielsaetze einer Navigation. Von den verschachtelten Optionen
-    /// wirkt `$filter`, auch in der Form, in die der Server `$search` uebersetzt.
-    /// Passt das Ziel einer ToOne-Navigation nicht, ist sie null.
+    /// wirkt `$filter`, auch in der Form, in die der Server `$search` uebersetzt;
+    /// passt das Ziel einer ToOne-Navigation nicht, ist sie null. Bei
+    /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip` und `$top`
+    /// je Elternsatz.
     fn expand_association(
         &self,
         conn: &Connection,
@@ -902,7 +904,10 @@ impl RelationalStore {
                     sql = sql.filter(filter);
                 }
                 let sql = sql.build()?;
-                let found = self.query_records(conn, target, sql.text, sql.params, None, "")?;
+                let order_by = order_by_clause(target, self.dialect(), nested)?;
+                let mut found =
+                    self.query_records(conn, target, sql.text, sql.params, order_by, "")?;
+                data_store::query::apply_paging_per_parent(&mut found, fk, nested);
 
                 let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
                 for record in found.iter() {

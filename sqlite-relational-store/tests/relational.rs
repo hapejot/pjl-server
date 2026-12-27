@@ -91,6 +91,75 @@ async fn nested_filter_restricts_expanded_records() {
     }
 }
 
+/// `$orderby`, `$skip` und `$top` in `$expand` gelten je Elternsatz.
+#[tokio::test]
+async fn nested_orderby_and_paging_apply_per_parent() {
+    let store = seeded().await;
+    store
+        .create_entity(
+            ORDERS,
+            &json!({"ID": uuid(2), "IsActiveEntity": true, "Amount": 480, "Status": "New"}),
+        )
+        .await
+        .unwrap();
+    for (id, material) in [(20, "M-300"), (21, "M-500"), (22, "M-400")] {
+        store
+            .create_entity(
+                ITEMS,
+                &json!({"ID": uuid(id), "IsActiveEntity": true, "Order_ID": uuid(2),
+                        "Material": material, "Qty": 1}),
+            )
+            .await
+            .unwrap();
+    }
+    let materials = async |direction, skip, top, filter: Option<&str>| {
+        let mut query = ODataQuery::new()
+            .order_by("Amount", SortDirection::Asc)
+            .expand("_Items");
+        let nested = &mut query.expand[0].nested_query;
+        nested.orderby = ODataQuery::new().order_by("Material", direction).orderby;
+        nested.skip = skip;
+        nested.top = top;
+        nested.filter = filter.map(|f| Expr::parse(f).unwrap());
+        let rows = store.get_collection(ORDERS, &query).await.unwrap();
+        rows.iter()
+            .map(|row| {
+                row["_Items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|item| item["Material"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+    };
+    use SortDirection::{Asc, Desc};
+    assert_eq!(
+        materials(Asc, None, None, None).await,
+        ["M-100 M-200", "M-300 M-400 M-500"]
+    );
+    assert_eq!(
+        materials(Desc, None, Some(1), None).await,
+        ["M-200", "M-500"]
+    );
+    assert_eq!(
+        materials(Asc, Some(1), Some(1), None).await,
+        ["M-200", "M-400"]
+    );
+    assert_eq!(materials(Asc, Some(2), None, None).await, ["", "M-500"]);
+    assert_eq!(materials(Asc, None, Some(0), None).await, ["", ""]);
+    // Gefiltert wird vor dem Abschneiden.
+    assert_eq!(
+        materials(Asc, None, Some(1), Some("Material gt 'M-300'")).await,
+        ["", "M-400"]
+    );
+
+    let mut query = ODataQuery::new().expand("_Items");
+    query.expand[0].nested_query.orderby = ODataQuery::new().order_by("GibtsNicht", Asc).orderby;
+    assert!(store.get_collection(ORDERS, &query).await.is_err());
+}
+
 // ---------------------------------------------------------------------------
 // Schema-Durchsetzung
 // ---------------------------------------------------------------------------

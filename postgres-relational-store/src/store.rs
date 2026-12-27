@@ -763,7 +763,9 @@ impl PostgresStore {
     /// des Unterabfragen (z. B. `_VideoTags($expand=tag)`) werden auf den
     /// geladenen Zielzeilen rekursiv ausgefuehrt, bevor sie eingebettet werden.
     /// Ausserdem wirkt `$filter`, auch in der Form, in die der Server `$search`
-    /// uebersetzt. Passt das Ziel einer ToOne-Navigation nicht, ist sie null.
+    /// uebersetzt; passt das Ziel einer ToOne-Navigation nicht, ist sie null. Bei
+    /// ToMany-Navigationen wirken ausserdem `$orderby` sowie `$skip` und `$top`
+    /// je Elternsatz.
     async fn expand_association(
         &self,
         conn: &impl GenericClient,
@@ -841,9 +843,11 @@ impl PostgresStore {
                     sql = sql.filter(filter);
                 }
                 let sql = sql.build()?;
+                let order_by = order_by_clause(target, self.dialect(), nested)?;
                 let mut found = self
-                    .query_records(conn, target, sql.text, sql.params, None, "")
+                    .query_records(conn, target, sql.text, sql.params, order_by, "")
                     .await?;
+                data_store::query::apply_paging_per_parent(&mut found, fk, nested);
                 if !nested.expand.is_empty() {
                     Box::pin(self.expand_rows(conn, target, &mut found, nested, false)).await?;
                 }

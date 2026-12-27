@@ -82,8 +82,8 @@ nachfolgenden Crates (`spec`, `sqlite-*`, `video-store` …) gar nicht.
 Vermutlich adressieren die uncommitteten Änderungen in `smalltalk-hooks`
 genau das – sie sollten zusammen mit dem Build-Fix committet werden.
 
-PostgreSQL-Tests überspringen sich ohne `PJL_TEST_POSTGRES` selbst; in der CI
-werden sie daher nie ausgeführt.
+~~PostgreSQL-Tests werden in der CI nie ausgeführt.~~ – erledigt: Der Workflow
+startet Postgres als Dienst und aktiviert das Feature `docker-tests`.
 
 ### Clippy
 
@@ -293,7 +293,7 @@ automatisch behebbar.
 1. ~~**Build reparieren**~~ – erledigt (Abschnitt 7). Die Änderungen sind noch
    zu committen.
 2. **CI härten**: `--no-fail-fast`, `cargo clippy`, `cargo fmt --check`,
-   Postgres-Service für `PJL_TEST_POSTGRES`.
+   ~~Postgres-Service für `PJL_TEST_POSTGRES`~~ (erledigt).
 3. ~~**Request-Panics in `parse_nested_query`**~~ – erledigt; weitere
    `unwrap`s in Handlern auditieren.
 4. ~~**End-to-End-Test für Smalltalk-Aktionen**~~, ~~Festwertlisten in

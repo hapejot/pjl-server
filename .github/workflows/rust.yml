@@ -27,9 +27,28 @@ jobs:
 
     runs-on: ubuntu-latest
 
+    # Fuer die Tests hinter dem Feature `docker-tests`; Version wie in compose.yaml.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: pjl
+          POSTGRES_PASSWORD: pjl
+          POSTGRES_DB: pjl
+        ports:
+        - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U pjl -d pjl"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+
+    env:
+      PJL_TEST_POSTGRES: postgres://pjl:pjl@localhost:5433/pjl
+
     steps:
     - uses: actions/checkout@v4
     - name: Build
       run: cargo build --verbose
     - name: Run tests
-      run: cargo test --verbose
+      run: cargo test --verbose --features postgres-relational-store/docker-tests,video-store/docker-tests

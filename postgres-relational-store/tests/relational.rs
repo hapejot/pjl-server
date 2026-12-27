@@ -659,7 +659,8 @@ async fn decimals_keep_their_precision() {
         .read_entity("MoneySet", &active(1), &ODataQuery::new())
         .await
         .unwrap();
-    assert_eq!(read["Amount"], json!(1234.56));
+    // Dezimalzahlen gehen als JSON-String hinaus, siehe `param_to_json`.
+    assert_eq!(read["Amount"], json!("1234.56"));
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::entity_spec::DEFAULT_TITLE_FIELD;
+use crate::entity_spec::{DEFAULT_TITLE_FIELD, FacetSpec};
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{AtomValueList, EntitySpec, FieldSpec, Relationship, app::App, package::Package};
 use tracing::*;
@@ -161,7 +161,7 @@ impl DataDictionary {
         })
         .collect::<Vec<_>>();
 
-        let relation_ent = EntitySpec::new("Relation", core.name(), "Relations")
+        let mut relation_ent = EntitySpec::new("Relation", core.name(), "Relations")
             .field(FieldSpec::atom("name", "Name", "Edm.String"))
             .field(FieldSpec::bool_field("owned", "Owned"))
             .field(FieldSpec::atom(
@@ -181,6 +181,25 @@ impl DataDictionary {
                 "Edm.String",
             ))
             .field(FieldSpec::atom("many_label", "Single Label", "Edm.String"));
+        // Die beiden Entitaeten zuerst: als Navigationen stuenden sie sonst am Ende.
+        relation_ent.add_facet(FacetSpec::new(
+            "General",
+            None,
+            None,
+            [
+                "one",
+                "many",
+                "name",
+                "owned",
+                "source_field",
+                "target_field",
+                "package",
+                "one_label",
+                "many_label",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ));
 
         // `name` ist Titel und Listenspalte (Annotationen verweisen darauf); es traegt den Code.
         let value_ent = EntitySpec::new("Value", core.name(), "Values")
@@ -740,6 +759,37 @@ impl DataDictionary {
     pub fn title_path(&self, target: &str, field: &str) -> Option<String> {
         self.title_field_of(target)
             .map(|title| format!("{field}/{title}"))
+    }
+
+    /// Beziehungen pruefen: beide Entitaeten und beide Navigationsnamen muessen gesetzt sein.
+    /// Die uebrigen Methoden setzen das voraus.
+    pub fn validate_relationships(&self) -> Result<(), String> {
+        for relationship in &self.relationships {
+            let missing: Vec<&str> = [
+                ("one", relationship.one_opt()),
+                (
+                    "one_field (Designer: List Reference)",
+                    relationship.one_field_opt(),
+                ),
+                ("many", relationship.many_opt()),
+                (
+                    "many_property (Designer: Single Field)",
+                    relationship.many_property_opt(),
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, value)| value.is_none_or(|value| value.trim().is_empty()))
+            .map(|(key, _)| key)
+            .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Beziehung '{}': Angabe fehlt: {}",
+                    relationship.name(),
+                    missing.join(", ")
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// `title_field` pruefen: nur eigene Felder vom Typ `Edm.String`. Lookup-Ziele ohne
@@ -1407,6 +1457,8 @@ mod value_list_tests;
 
 #[cfg(test)]
 mod primary_key_tests;
+#[cfg(test)]
+mod relationship_tests;
 
 #[cfg(test)]
 mod code_key_tests;

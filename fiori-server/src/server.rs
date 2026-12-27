@@ -435,6 +435,8 @@ fn load_dictionary(
         None => ddic,
     };
 
+    ddic.validate_relationships()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltige Beziehung: {e}", file.label))?;
     // Komponenten (z. B. Zeitraum) expandieren: Felder, Nebenwirkungen, Ausblendung.
     ddic.expand_components()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Komponente: {e}", file.label))?;

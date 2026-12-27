@@ -508,3 +508,20 @@ fn views_settings_only_with_more_than_one_view() {
         "com.sap.vocabularies.UI.v1.PresentationVariant#review"
     );
 }
+
+#[test]
+fn designer_relation_page_starts_with_both_entities_and_shows_every_field() {
+    let mut ddic = DataDictionary::new();
+    ddic.activate();
+    let relation = ddic.active_entity("Relation").unwrap();
+    let fields = relation.facet("General").unwrap().fields();
+    assert_eq!(fields[..2], ["one", "many"]);
+    // Eine feste Liste blendet nicht genannte Felder aus.
+    for field in relation.fields() {
+        assert!(
+            fields.iter().any(|name| name == field.name()),
+            "{} fehlt",
+            field.name()
+        );
+    }
+}

@@ -272,7 +272,7 @@ Das Designer-Metamodell enthält zusätzlich `title` und `description`. Der aktu
 
 **FieldSet**: `entity_ID`, `name`, `label`, `kind` (`Atom` oder `Measure`), `type` (EDM-Typ), `package`, `max_length`, `precision`, `scale`, `computed`, `immutable`, `multiline`, `link`, `display_format` sowie Wertehilfe-Einstellungen. Side Effects und `EntityRef`-Filter werden in Kind-Sets gespeichert.
 
-**RelationSet**: `name`, `one_ID`, `many_ID`, `source_field`, `target_field`, `owned`, `package`, `one_label`, `many_label`.
+**RelationSet**: `name`, `one_ID`, `many_ID`, `source_field`, `target_field`, `owned`, `package`, `one_label`, `many_label`. Bleiben die Navigationsnamen leer, setzt der Designer sie beim Speichern: `source_field` (`one_field`) auf `_<Many-Entität>`, z. B. `_Address`, und `target_field` (`many_property`) auf die One-Entität in Kleinschreibung mit Unterstrichen, z. B. `account`. Ist der Name schon vergeben, folgt eine Nummer (`account_2`). In `ddic.json` sind beide Angaben Pflicht; fehlen sie, startet der Server mit einer Fehlermeldung nicht.
 
 **AppSet**: `name`, `title`, `subtitle`, `icon`, `main_entity_ID`, `package_ID`. Die Apps erscheinen als Kacheln im Launchpad (`flp.rs`, Route `/flp/`); Icons haben das Format `sap-icon://...`.
 

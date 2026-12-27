@@ -10,7 +10,7 @@
 //! Dabei bleiben alle Schluessel erhalten, die der Store nicht kennt
 //! (z. B. `link`, `value_list`, `one_label`), damit nichts verloren geht.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -138,7 +138,7 @@ impl DdicStore {
         baseline: &Snapshot,
         working: &DdicStore,
     ) -> Result<(), StoreError> {
-        let next = working.snapshot();
+        let mut next = working.snapshot();
         let mut inner = self.inner.lock().expect("ddic lock");
         if inner.revision != baseline.revision {
             return Err(StoreError::Conflict(
@@ -146,6 +146,7 @@ impl DdicStore {
                     .into(),
             ));
         }
+        RelationSet::fill_navigation_names(&mut next.sets)?;
         let json = build(&inner.base, &next.sets)?;
         let layout = save_dictionary(&self.path, inner.layout.as_ref(), &json)?;
         inner.sets = next.sets;
@@ -179,6 +180,7 @@ impl DdicStore {
         let mut next = inner.sets.clone();
         let out = f(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
+            RelationSet::fill_navigation_names(&mut next)?;
             let json = build(&inner.base, &next)?;
             inner.layout = save_dictionary(&self.path, inner.layout.as_ref(), &json)?;
             inner.base = json;
@@ -1483,7 +1485,96 @@ impl FieldSet<'_> {
 
 struct RelationSet<'a>(&'a BuildContext<'a>);
 
+/// `OpportunityStage` -> `opportunity_stage`, `HTTPServer` -> `http_server`.
+fn snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (i, c) in chars.iter().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            let previous = chars[i - 1];
+            let starts_word = previous.is_lowercase()
+                || previous.is_numeric()
+                || (previous.is_uppercase() && chars.get(i + 1).is_some_and(|n| n.is_lowercase()));
+            if starts_word {
+                out.push('_');
+            }
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
 impl RelationSet<'_> {
+    /// Vorgaben fuer leere Navigationsnamen: `_Address` fuer die Liste auf der "one"-Seite,
+    /// `account` fuer das Einzelfeld auf der "many"-Seite. Ist der Name an der Entitaet schon
+    /// vergeben, folgt eine Nummer (`account_2`). Gesetzte Namen bleiben unveraendert.
+    ///
+    /// Laeuft erst beim Speichern: vorher kann sich die Entitaet noch aendern.
+    fn fill_navigation_names(sets: &mut Sets) -> Result<(), StoreError> {
+        let entity_names = names_by_id(sets, "EntitySet");
+        let mut relations: Vec<Value> = sets
+            .get("RelationSet")
+            .into_iter()
+            .flatten()
+            .map(value_of)
+            .collect();
+        let mut taken: HashSet<(String, String)> = HashSet::new();
+        let fields: Vec<Value> = sets
+            .get("FieldSet")
+            .into_iter()
+            .flatten()
+            .map(value_of)
+            .collect();
+        for (records, owner, name) in [
+            (&fields, "entity_ID", "name"),
+            (&relations, "one_ID", "source_field"),
+            (&relations, "many_ID", "target_field"),
+        ] {
+            taken.extend(records.iter().filter_map(|record| {
+                Some((
+                    text(record, owner)?.to_string(),
+                    text(record, name)?.to_string(),
+                ))
+            }));
+        }
+        for (index, relation) in relations.iter_mut().enumerate() {
+            let (Some(one), Some(many)) = (
+                text(relation, "one_ID").map(str::to_string),
+                text(relation, "many_ID").map(str::to_string),
+            ) else {
+                continue;
+            };
+            let (Some(one_name), Some(many_name)) =
+                (entity_names.get(&one), entity_names.get(&many))
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for (key, owner, default) in [
+                ("source_field", one, format!("_{many_name}")),
+                ("target_field", many, snake_case(one_name)),
+            ] {
+                if text(relation, key).is_some() {
+                    continue;
+                }
+                let mut name = default.clone();
+                let mut number = 2;
+                while !taken.insert((owner.clone(), name.clone())) {
+                    name = format!("{default}_{number}");
+                    number += 1;
+                }
+                relation[key] = json!(name);
+                changed = true;
+            }
+            if changed {
+                if let Some(records) = sets.get_mut("RelationSet") {
+                    records[index] = DataRecord::from_json(relation)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn build(&self) -> Result<Vec<Value>, StoreError> {
         let base = self.0.base;
         let ent_names = &self.0.entity_names;
@@ -1819,6 +1910,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
     let mut dictionary = serde_json::from_value::<DataDictionary>(out.clone())
         .map_err(|e| StoreError::Conflict(format!("ungueltiges Dictionary: {e}")))?;
     dictionary
+        .validate_relationships()
+        .map_err(|e| StoreError::Conflict(format!("ungueltige Beziehung: {e}")))?;
+    dictionary
         .expand_components()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Komponenten: {e}")))?;
     dictionary
@@ -2141,6 +2235,7 @@ impl DataStore for DdicStore {
             }
         }
         if !self.transient && PERSISTED.contains(&set) {
+            RelationSet::fill_navigation_names(&mut next)?;
             let json = build(&inner.base, &next)?;
             inner.layout = save_dictionary(&self.path, inner.layout.as_ref(), &json)?;
             inner.base = json;
@@ -2950,6 +3045,82 @@ mod tests {
                 .await,
             0
         );
+    }
+
+    #[test]
+    fn snake_case_splits_words_and_acronyms() {
+        for (name, expected) in [
+            ("Account", "account"),
+            ("OpportunityStage", "opportunity_stage"),
+            ("HTTPServer", "http_server"),
+            ("already_lower", "already_lower"),
+        ] {
+            assert_eq!(snake_case(name), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_navigation_names_get_unique_defaults_on_save() {
+        let (_directory, store, package) = store_with_package().await;
+        let mut ids = Vec::new();
+        for name in ["Account", "Address"] {
+            let entity = store
+                .create_entity(
+                    "EntitySet",
+                    &json!({"name": name, "package_ID": package.id().to_string()}),
+                )
+                .await
+                .unwrap();
+            ids.push(entity.id().to_string());
+        }
+        let baseline = store.snapshot();
+        let working = store.fork();
+        for (name, source, target) in [
+            ("first", Value::Null, json!("")),
+            ("second", Value::Null, Value::Null),
+            ("explicit", json!("_Billing"), json!("billing")),
+        ] {
+            working
+                .create_entity(
+                    "RelationSet",
+                    &json!({"name": name, "one_ID": ids[0], "many_ID": ids[1],
+                            "source_field": source, "target_field": target}),
+                )
+                .await
+                .unwrap();
+        }
+        store.save_session(&baseline, &working).unwrap();
+
+        let disk: Value = serde_json::from_slice(&std::fs::read(&store.path).unwrap()).unwrap();
+        for (name, source, target) in [
+            ("first", "_Address", "account"),
+            ("second", "_Address_2", "account_2"),
+            ("explicit", "_Billing", "billing"),
+        ] {
+            let relation = original(&disk, "relationships", name).unwrap();
+            assert_eq!(relation["one_field"], source, "{name}");
+            assert_eq!(relation["many_property"], target, "{name}");
+        }
+        // Der Designer zeigt die Vorgaben nach dem Speichern an.
+        let shown = store
+            .get_collection("RelationSet", &ODataQuery::new())
+            .await
+            .unwrap();
+        assert_eq!(shown[0].get("target_field"), Some(json!("account")));
+    }
+
+    #[test]
+    fn relationship_without_navigation_names_is_rejected() {
+        let entity = |name: &str| json!({"name": name, "package": "test", "type_name_plural": name, "fields": []});
+        let base = json!({
+            "packages": [{"name": "test"}],
+            "entities": [entity("Account"), entity("Address")],
+            "relationships": [{"name": "addresses", "package": "test", "one": "Account", "many": "Address"}],
+            "apps": []
+        });
+        let error = build(&base, &project(&base)).unwrap_err().to_string();
+        assert!(error.contains("'addresses'"), "{error}");
+        assert!(error.contains("one_field"), "{error}");
     }
 
     #[test]

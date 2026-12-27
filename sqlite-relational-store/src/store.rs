@@ -15,6 +15,8 @@ use data_store::{
 };
 use odata::query::{Expr, ODataQuery};
 use rusqlite::backup::Backup;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
 use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Map, Value};
 use std::backtrace::Backtrace;
@@ -101,6 +103,34 @@ fn set_applied_revision(
     Ok(())
 }
 
+/// Ersetzt `lower`/`upper` durch Unicode-faehige Fassungen. Die eingebauten
+/// Funktionen wandeln nur ASCII um, `tolower` faende "Ärger" nicht unter "ärger".
+fn register_case_functions(conn: &Connection) -> rusqlite::Result<()> {
+    fn register(
+        conn: &Connection,
+        name: &str,
+        convert: fn(&str) -> String,
+    ) -> rusqlite::Result<()> {
+        conn.create_scalar_function(
+            name,
+            1,
+            FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+            move |ctx| {
+                Ok(match ctx.get_raw(0) {
+                    ValueRef::Null => None,
+                    ValueRef::Integer(i) => Some(i.to_string()),
+                    ValueRef::Real(r) => Some(r.to_string()),
+                    ValueRef::Text(t) | ValueRef::Blob(t) => {
+                        Some(convert(&String::from_utf8_lossy(t)))
+                    }
+                })
+            },
+        )
+    }
+    register(conn, "lower", str::to_lowercase)?;
+    register(conn, "upper", str::to_uppercase)
+}
+
 pub struct RelationalStore {
     conn: Mutex<Connection>,
     schema_source: Arc<dyn SchemaSource>,
@@ -146,6 +176,7 @@ impl RelationalStore {
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|e| sql_err!(Metadata, e))?;
         conn.pragma_update(None, "journal_mode", "WAL").ok();
+        register_case_functions(&conn).map_err(|e| sql_err!(Metadata, e))?;
 
         let schema = schema_source
             .schema()

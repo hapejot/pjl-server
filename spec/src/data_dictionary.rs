@@ -722,6 +722,24 @@ impl DataDictionary {
         Ok(())
     }
 
+    /// `search_fields` pruefen: nur eigene Felder vom Typ `Edm.String`.
+    pub fn validate_search_fields(&self) -> Result<(), String> {
+        for entity in &self.entities {
+            for name in entity.search_fields.iter().flatten() {
+                if !entity
+                    .field_by_name(name)
+                    .is_some_and(FieldSpec::is_text_atom)
+                {
+                    return Err(format!(
+                        "{}.search_fields: '{name}' ist kein Feld vom Typ Edm.String",
+                        entity.name()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Festwertlisten pruefen (siehe [`value_list::validate`]).
     pub fn validate_value_lists(&self) -> Result<(), String> {
         value_list::validate(&self.value_lists)

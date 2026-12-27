@@ -1818,6 +1818,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
     dictionary
         .validate_primary_keys()
         .map_err(|e| StoreError::Conflict(format!("ungueltiger Primaerschluessel: {e}")))?;
+    dictionary
+        .validate_search_fields()
+        .map_err(|e| StoreError::Conflict(format!("ungueltige Suchfelder: {e}")))?;
     Ok(out)
 }
 
@@ -2941,6 +2944,7 @@ mod tests {
                 "fields": [{"Atom": {"name": "Name", "label": "Name", "edm_type": "Edm.String", "max_length": 80, "link": true, "side_effects": ["Name"]}}],
                 "list_views": [{"name": "default", "columns": [{"field": "Name", "width": "20rem", "priority": "high"}]}],
                 "selection_fields": ["Name"],
+                "search_fields": ["Name"],
                 "filter_defaults": {"Name": "Example"},
                 "facets": [{"facet": "General", "title": "Catalog", "fields": ["Name"]}],
                 "ui": {"hidden_fields": ["Name"], "hide_facets": ["Default"]}
@@ -2954,6 +2958,7 @@ mod tests {
             "fields",
             "list_views",
             "selection_fields",
+            "search_fields",
             "filter_defaults",
             "ui",
             "primary_key",

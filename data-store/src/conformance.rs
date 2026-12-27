@@ -383,6 +383,29 @@ pub async fn filter_combines_with_and<H: Harness>() {
     assert_eq!(result[0].id(), uuid(1).into());
 }
 
+/// `tolower`/`toupper` muessen auch Umlaute umwandeln.
+pub async fn filter_ignores_case_of_umlauts<H: Harness>() {
+    let h = H::create().await;
+    seed(&h).await;
+    let store = h.store().await;
+    store
+        .create_entity(
+            CUSTOMERS,
+            &json!({"ID": uuid(90), "IsActiveEntity": true, "Name": "Ärger & Söhne"}),
+        )
+        .await
+        .unwrap();
+    for filter in [
+        "contains(tolower(Name),'ärger')",
+        "contains(toupper(Name),'SÖHNE')",
+    ] {
+        let query = q().filter(Expr::parse(filter).unwrap());
+        let result = store.get_collection(CUSTOMERS, &query).await.unwrap();
+        assert_eq!(result.len(), 1, "{filter}");
+        assert_eq!(result[0].id(), uuid(90).into());
+    }
+}
+
 pub async fn skip_and_top_paginate<H: Harness>() {
     let h = H::create().await;
     seed(&h).await;
@@ -860,6 +883,7 @@ macro_rules! conformance_tests {
             filter_by_equality,
             filter_by_comparison,
             filter_combines_with_and,
+            filter_ignores_case_of_umlauts,
             skip_and_top_paginate,
             count_ignores_pagination,
             drafts_shadow_active_records_in_collections,

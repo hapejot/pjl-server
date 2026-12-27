@@ -292,6 +292,7 @@ Die hier genannten Entitäts- und UI-Eigenschaften werden über die in Abschnitt
 - `fields`: Liste von `FieldSpec`
 - `list_views`: Liste von `ListView` (Designer oder `ddic.json`)
 - `filter_defaults`, `selection_fields`, `facets`, `seed`
+- `search_fields`: Felder, die das Suchfeld (`$search`) durchsucht, siehe `docs/customizing-de.md`. Kein eigenes Designer-Set; der Wert bleibt beim Speichern erhalten
 
 **FieldSpec**
 - `Atom`: `name`, `label`, `edm_type`, `package`, `max_length`, `precision`, `scale`, `computed` (nicht editierbar), `immutable` (nach Anlage schreibgeschützt), `value_list`

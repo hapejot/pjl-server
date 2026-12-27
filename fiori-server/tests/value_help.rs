@@ -239,6 +239,18 @@ async fn project_value_help_respects_project_draft_and_contact() {
 }
 
 #[tokio::test]
+async fn value_help_search_keeps_the_project_context() {
+    let state = app(true).await;
+    let context = format!("project_ID%20eq%20{PROJECT}%20and%20IsActiveEntity%20eq%20false");
+    for (search, count) in [("role", "2"), ("draft", "1"), ("other", "0")] {
+        let uri = format!("{VALUE_HELP}/$count?$search={search}&$filter={context}");
+        let (status, body) = request(&state, Method::GET, &uri).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, count, "{search}");
+    }
+}
+
+#[tokio::test]
 async fn value_help_requires_conjunctive_context_and_is_read_only() {
     let state = app(true).await;
     for filter in [

@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Annotation, Collection, PropertyValue, Record, annotations_for_atom_value_list,
-    line_item_annotations, object_page_sections, target_key_of, value_list_annotation,
-    value_list_parameter_in,
+    is_searchable_set, line_item_annotations, object_page_sections, target_key_of,
+    value_list_annotation, value_list_parameter_in,
 };
 use spec::{EntitySpec, FieldSpec, MeasureKind, data_dictionary::DataDictionary};
 
@@ -310,13 +310,17 @@ impl Annotations {
                         Record::new("Common.ValueListParameterDisplayOnly")
                             .add(PropertyValue::new("ValueListProperty").string("name")),
                     );
+                    // Bei einer Projektion stehen die Texte an der Navigation (z. B.
+                    // `contact/name`); `$search` faende sie nicht.
+                    let search_supported = value_list_source.is_none()
+                        && is_searchable_set(ddic, &format!("{value_list_entity}Set"));
                     annotations.push(value_list_annotation(
                         if value_list_source.is_some() {
                             crate::srv::value_help::set_name(entity_name, f.name())
                         } else {
                             format!("{value_list_entity}Set")
                         },
-                        false,
+                        search_supported,
                         parameters,
                     ));
                 }
@@ -339,7 +343,7 @@ impl Annotations {
                     annotations.push(Annotation::new("Org.OData.Core.V1.Immutable").boolean(true));
                 }
                 if let Some(value_list) = value_list {
-                    annotations.extend(annotations_for_atom_value_list(name, value_list));
+                    annotations.extend(annotations_for_atom_value_list(ddic, name, value_list));
                 }
                 if name == "ID" {
                     annotations.push(

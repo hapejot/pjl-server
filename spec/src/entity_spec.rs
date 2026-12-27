@@ -550,6 +550,11 @@ pub struct EntitySpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) selection_fields: Vec<String>,
 
+    /// Felder, die `$search` durchsucht. Fehlt die Angabe, sind es alle eigenen
+    /// `Edm.String`-Felder; eine leere Liste schaltet die Suche ab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) search_fields: Option<Vec<String>>,
+
     /// Felder, die als schreibgeschuetzte DataPoints im Object-Page-Kopf angezeigt werden.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) data_points: Vec<String>,
@@ -1100,6 +1105,11 @@ impl EntitySpec {
         self.selection_fields = fields;
     }
 
+    /// Legt die von `$search` durchsuchten Felder fest (`None` = alle Textfelder).
+    pub fn set_search_fields(&mut self, fields: Option<Vec<String>>) {
+        self.search_fields = fields;
+    }
+
     /// Ersetzt die als DataPoints im Object-Page-Kopf angezeigten Felder.
     pub fn set_data_points(&mut self, fields: Vec<String>) {
         self.data_points = fields;
@@ -1164,6 +1174,7 @@ impl EntitySpec {
             actions: vec![],
             filter_defaults: BTreeMap::new(),
             selection_fields: vec![],
+            search_fields: None,
             data_points: vec![],
             facets: vec![],
             audited: true,
@@ -1245,6 +1256,18 @@ impl EntitySpec {
         &self.selection_fields
     }
 
+    /// Felder, die `$search` durchsucht. Leer = Entitaet ist nicht durchsuchbar.
+    pub fn searchable_fields(&self) -> Vec<&str> {
+        match &self.search_fields {
+            Some(fields) => fields.iter().map(String::as_str).collect(),
+            None => self
+                .fields()
+                .filter(|f| f.is_text_atom())
+                .map(|f| f.name())
+                .collect(),
+        }
+    }
+
     /// Felder, die als DataPoints im Object-Page-Kopf angezeigt werden.
     pub fn data_points(&self) -> &[String] {
         &self.data_points
@@ -1294,5 +1317,14 @@ impl EntitySpec {
     }
 }
 
+impl FieldSpec {
+    /// `true` fuer eigene Felder vom Typ `Edm.String`.
+    pub(crate) fn is_text_atom(&self) -> bool {
+        matches!(self, FieldSpec::Atom { edm_type, .. } if edm_type == "Edm.String")
+    }
+}
+
+#[cfg(test)]
+mod search_field_tests;
 #[cfg(test)]
 mod ui_block_tests;

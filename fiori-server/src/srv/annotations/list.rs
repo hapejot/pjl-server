@@ -65,11 +65,8 @@ fn default_line_item_column(entity: &EntitySpec) -> String {
                 }
         )
     };
-    if entity
-        .fields()
-        .any(|field| field.name() == "name" && displayable(&field))
-    {
-        return "name".into();
+    if let Some(title) = entity.title_field() {
+        return title.into();
     }
     entity
         .fields()
@@ -79,7 +76,7 @@ fn default_line_item_column(entity: &EntitySpec) -> String {
 }
 
 /// Ein `UI.LineItem`. Spalten sind Atome und Measures (`Value = name`) oder
-/// einwertige Navigationen (`Value = nav/name`, Anzeige des Zieltextes). Eine Prioritaet
+/// einwertige Navigationen (`Value = nav/<Titelfeld>`, Anzeige des Zieltextes). Eine Prioritaet
 /// wird als `UI.Importance` am Datenfeld vermerkt.
 fn line_item(
     ddic: &DataDictionary,
@@ -105,18 +102,21 @@ fn line_item(
                         .annotation(Annotation::new("UI.Hidden")),
                 );
                 intent_link_record(
-                    &format!("{column_name}/name"),
+                    &lookup_value_path(ddic, entity, column_name),
                     &ddic.fk_column(entity, column_name),
                     entity,
                     &target_key_of(ddic, entity).0,
                 )
             }
             // Lookup field pointing to an entity that is not part of the application.
-            Some(_) => data_field(&format!("{column_name}/name"), false),
-            // If it is the name column and this entity is part of the application, create an intent link.
-            None if column_name == "name" && app_entities.iter().any(|a| a == x.name()) => {
-                intent_link_record("name", x.primary_key_name(), x.name(), x.primary_key_name())
-            }
+            Some(entity) => data_field(&lookup_value_path(ddic, entity, column_name), false),
+            // If it is the title column and this entity is part of the application, create an intent link.
+            None if is_title_link(x, column_name, app_entities) => intent_link_record(
+                column_name,
+                x.primary_key_name(),
+                x.name(),
+                x.primary_key_name(),
+            ),
             // Fallback for all other cases: regular data field or eventually a link
             None => data_field(column_name, is_link_atom(x, column_name)),
         };
@@ -163,7 +163,7 @@ pub(crate) fn list_column_widths(ddic: &DataDictionary, entity: &str) -> Option<
         for column in view.columns() {
             if let Some(width) = column.width() {
                 columns.insert(
-                    column_record_key(x, column.field(), &app_entities),
+                    column_record_key(ddic, x, column.field(), &app_entities),
                     json!({ "width": width }),
                 );
             }
@@ -183,7 +183,12 @@ pub(crate) fn list_column_widths(ddic: &DataDictionary, entity: &str) -> Option<
 
 /// Schluessel einer Spalte in der Fiori-Elements-Konfiguration. Entspricht dem Record-Typ,
 /// den `line_item` fuer diese Spalte erzeugt.
-fn column_record_key(x: &EntitySpec, col: &str, app_entities: &[String]) -> String {
+fn column_record_key(
+    ddic: &DataDictionary,
+    x: &EntitySpec,
+    col: &str,
+    app_entities: &[String],
+) -> String {
     let lookup = x.fields().find_map(|f| match f {
         spec::FieldSpec::Lookup {
             name,
@@ -196,18 +201,29 @@ fn column_record_key(x: &EntitySpec, col: &str, app_entities: &[String]) -> Stri
     match lookup {
         Some(entity) if app_entities.iter().any(|a| a == entity) => stable_column_key(
             "DataFieldWithIntentBasedNavigation",
-            &format!("{col}/name"),
+            &lookup_value_path(ddic, entity, col),
             Some((entity, "Detail")),
         ),
-        Some(_) => stable_column_key("DataField", &format!("{col}/name"), None),
-        None if col == "name" && app_entities.iter().any(|a| a == x.name()) => stable_column_key(
+        Some(entity) => stable_column_key("DataField", &lookup_value_path(ddic, entity, col), None),
+        None if is_title_link(x, col, app_entities) => stable_column_key(
             "DataFieldWithIntentBasedNavigation",
-            "name",
+            col,
             Some((x.name(), "Detail")),
         ),
         None if is_link_atom(x, col) => format!("DataFieldWithUrl::{col}"),
         None => format!("DataField::{col}"),
     }
+}
+
+/// Angezeigter Wert einer Lookup-Spalte: Titel des Ziels, ohne Titelfeld der Fremdschluessel.
+fn lookup_value_path(ddic: &DataDictionary, target: &str, col: &str) -> String {
+    ddic.title_path(target, col)
+        .unwrap_or_else(|| ddic.fk_column(target, col))
+}
+
+/// Die Titelspalte einer App-Hauptentitaet verlinkt auf deren Detailseite.
+fn is_title_link(x: &EntitySpec, col: &str, app_entities: &[String]) -> bool {
+    x.title_field() == Some(col) && app_entities.iter().any(|a| a == x.name())
 }
 
 /// Stabiler Spaltenschluessel wie ihn Fiori Elements (UI5 1.153) bildet: Pfad-Separatoren `/`

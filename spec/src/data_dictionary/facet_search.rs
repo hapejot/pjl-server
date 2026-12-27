@@ -11,9 +11,6 @@ use crate::entity_spec::{
     DisplayFormat, EntitySpec, FacetCondition, FacetOperator, FacetSearch, FieldSpec, ID_SUFFIX,
 };
 
-/// Titelfeld der Treffer und der Suchmerkmale.
-const TITLE: &str = "name";
-
 /// Aufgeloeste Facettensuche. Als JSON ist sie die Konfiguration des UI-Moduls.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,6 +25,8 @@ pub struct FacetSearchPlan {
     pub set: String,
     /// Schluesselfeld der Treffer.
     pub id_field: String,
+    /// Titelfeld der Treffer.
+    pub title: String,
     /// Schluessel der Treffer ist Text und steht in Anfuehrungszeichen.
     pub id_text: bool,
     /// Treffer haben Entwuerfe.
@@ -46,6 +45,8 @@ pub struct FacetSearchPlan {
     pub to: String,
     /// Spalte der Zuordnung mit dem Schluessel des Suchmerkmals.
     pub to_id: String,
+    /// Titelfeld des Suchmerkmals.
+    pub to_title: String,
     /// Schluessel des Suchmerkmals ist Text.
     pub to_text: bool,
     /// Bedingungen an die Treffer, auf deren Entity Set.
@@ -131,9 +132,8 @@ impl DataDictionary {
             })
             .and_then(|r| r.many_property_opt())
             .ok_or_else(|| format!("'{}' ohne Navigation zurueck zu {entity}", search.via))?;
-        for owner in [main, target] {
-            title_field(owner)?;
-        }
+        let title = title_field(main)?;
+        let to_title = title_field(target)?;
 
         let mut link_filter = conditions(main, &search.filter, &format!("{back}/"))?;
         link_filter.extend(conditions(
@@ -169,6 +169,7 @@ impl DataDictionary {
             entity: entity.to_string(),
             set: main.setname(),
             id_field: main.primary_key_name().to_string(),
+            title,
             id_text: main.primary_key_type() == "Edm.String",
             draft: main.draft_enabled(),
             link_set: link.setname(),
@@ -176,6 +177,7 @@ impl DataDictionary {
             back: back.to_string(),
             back_id: format!("{back}{ID_SUFFIX}"),
             to_id: format!("{}{ID_SUFFIX}", search.to),
+            to_title,
             to_text: target.primary_key_type() == "Edm.String",
             filter: conditions(main, &search.filter, "")?,
             link_filter,
@@ -210,11 +212,11 @@ fn navigation<'a>(owner: &'a EntitySpec, name: &str, many: bool) -> Result<&'a s
     }
 }
 
-fn title_field(owner: &EntitySpec) -> Result<(), String> {
-    match owner.field_by_name(TITLE) {
-        Some(FieldSpec::Atom { .. }) => Ok(()),
-        _ => Err(format!("{} braucht ein Feld '{TITLE}'", owner.name())),
-    }
+fn title_field(owner: &EntitySpec) -> Result<String, String> {
+    owner
+        .title_field()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{} braucht title_field oder ein Feld 'name'", owner.name()))
 }
 
 /// OData-Ausdruecke der Bedingungen; `prefix` ist der Pfad zum Besitzer des Felds.

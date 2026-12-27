@@ -19,6 +19,7 @@ use data_store::{DataRecord, DataStore, DraftDataStore, EntityKey, Navigation, S
 use odata::query::ODataQuery;
 use serde_json::{Map, Value, json};
 use spec::data_dictionary::DataDictionary;
+use spec::entity_spec::DEFAULT_TITLE_FIELD;
 use tracing::info;
 use uuid::Uuid;
 
@@ -317,6 +318,7 @@ fn project(base: &Value) -> Sets {
                 "plural": text(e, "type_name_plural"),
                 "draft_enabled": e.get("draft_enabled").and_then(Value::as_bool).unwrap_or(true),
                 "type_name": text(e, "type_name"),
+                "title_field": text(e, "title_field"),
                 "audited": e.get("audited").and_then(Value::as_bool).unwrap_or(true),
                 "package_ID": id_for("PackageSet", pkg),
             }),
@@ -903,6 +905,12 @@ impl EntitySet<'_> {
             "type_name",
             &record.get("type_name").cloned().unwrap_or(Value::Null),
         );
+        put(
+            &mut obj,
+            "title_field",
+            // Ein geleertes Eingabefeld heisst: Standard.
+            &text(record, "title_field").map_or(Value::Null, |title| json!(title)),
+        );
         match record
             .get("audited")
             .and_then(Value::as_bool)
@@ -1308,10 +1316,10 @@ impl FieldSet<'_> {
             .map(str::to_string)
             .unwrap_or_else(|| entity.id().to_string());
         DataRecord::from_json(&json!({
-            "ID": id_for("FieldSet", &format!("{name}.Name")),
+            "ID": id_for("FieldSet", &format!("{name}.{DEFAULT_TITLE_FIELD}")),
             "IsActiveEntity": true,
             "entity_ID": entity.id().to_string(),
-            "name": "Name",
+            "name": DEFAULT_TITLE_FIELD,
             "label": "Name",
             "kind": "Atom",
             "type": "Edm.String",
@@ -1825,6 +1833,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
     dictionary
         .validate_search_fields()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Suchfelder: {e}")))?;
+    dictionary
+        .validate_title_fields()
+        .map_err(|e| StoreError::Conflict(format!("ungueltiges Titelfeld: {e}")))?;
     dictionary
         .facet_searches()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Facettensuche: {e}")))?;
@@ -2663,7 +2674,7 @@ mod tests {
             .create_entity(
                 "EntityListColumnSet",
                 &json!({
-                    "list_view_ID": view.id().to_string(), "field": "Name"
+                    "list_view_ID": view.id().to_string(), "field": "name"
                 }),
             )
             .await
@@ -2704,7 +2715,7 @@ mod tests {
                 "placement",
                 json!({
                     "entity_ID": entity.id().to_string(), "key": "Extra", "header": "Extra",
-                    "fragment": "Extra", "anchor": "Name", "placement": "Before"
+                    "fragment": "Extra", "anchor": "name", "placement": "Before"
                 }),
                 "/entities/0/ui/list_columns/0/placement",
                 Value::Null,
@@ -2876,7 +2887,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(fields.len(), 1);
-        assert_eq!(fields[0].get("name"), Some(json!("Name")));
+        assert_eq!(fields[0].get("name"), Some(json!("name")));
         assert_eq!(
             fields[0].get("entity_ID"),
             Some(json!(entity.id().to_string()))
@@ -2892,7 +2903,7 @@ mod tests {
             .unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].id(), fields[0].id());
-        assert_eq!(saved[0].get("name"), Some(json!("Name")));
+        assert_eq!(saved[0].get("name"), Some(json!("name")));
     }
 
     #[tokio::test]
@@ -2952,6 +2963,7 @@ mod tests {
                 "list_views": [{"name": "default", "columns": [{"field": "Name", "width": "20rem", "priority": "high"}]}],
                 "selection_fields": ["Name"],
                 "search_fields": ["Name"],
+                "title_field": "Name",
                 "filter_defaults": {"Name": "Example"},
                 "facets": [{"facet": "General", "title": "Catalog", "fields": ["Name"]}],
                 "ui": {"hidden_fields": ["Name"], "hide_facets": ["Default"]}
@@ -2966,6 +2978,7 @@ mod tests {
             "list_views",
             "selection_fields",
             "search_fields",
+            "title_field",
             "filter_defaults",
             "ui",
             "primary_key",

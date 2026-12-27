@@ -81,12 +81,12 @@ sap.ui.define([
             filter.push(assigned(c, c.back + "/" + c.via, value));
         });
         if (search.query) {
-            filter.push("contains(tolower(" + c.to + "/name)," + quote(search.query.toLowerCase()) + ")");
+            filter.push("contains(tolower(" + c.to + "/" + c.toTitle + ")," + quote(search.query.toLowerCase()) + ")");
         }
-        var apply = "filter(" + filter.join(" and ") + ")/groupby((" + c.toId + "," + c.to + "/name)," +
+        var apply = "filter(" + filter.join(" and ") + ")/groupby((" + c.toId + "," + c.to + "/" + c.toTitle + ")," +
             "aggregate(" + c.backId + " with countdistinct as hits))";
         return "/Service/" + c.linkSet + "?$apply=" + encodeURIComponent(apply) +
-            "&$orderby=" + encodeURIComponent("hits desc," + c.to + "/name") + "&$top=" + TOP_FACETS;
+            "&$orderby=" + encodeURIComponent("hits desc," + c.to + "/" + c.toTitle) + "&$top=" + TOP_FACETS;
     }
 
     function resultsUrl(search, skip, top) {
@@ -94,10 +94,10 @@ sap.ui.define([
         var filter = (c.draft ? ["IsActiveEntity eq true"] : []).concat(c.filter, search.selected.map(function (value) {
             return assigned(c, c.via, value);
         }));
-        var select = [c.idField, "name"].concat(c.fields.map(function (f) { return f.name; }));
+        var select = [c.idField, c.title].concat(c.fields.map(function (f) { return f.name; }));
         select = select.filter(function (name, i) { return select.indexOf(name) === i; });
         return "/Service/" + c.set + "?$count=true&$select=" + select.join(",") +
-            "&$orderby=" + encodeURIComponent("name," + c.idField) + "&$top=" + top + "&$skip=" + skip +
+            "&$orderby=" + encodeURIComponent(c.title === c.idField ? c.idField : c.title + "," + c.idField) + "&$top=" + top + "&$skip=" + skip +
             (filter.length ? "&$filter=" + encodeURIComponent(filter.join(" and ")) : "");
     }
 
@@ -118,7 +118,7 @@ sap.ui.define([
                 return { id: value, label: search.names[value], selected: true };
             });
             body.value.forEach(function (row) {
-                var name = (row[c.to] && row[c.to].name) || String(row[c.toId]);
+                var name = (row[c.to] && row[c.to][c.toTitle]) || String(row[c.toId]);
                 search.names[row[c.toId]] = name;
                 facets.push({ id: row[c.toId], label: name + " (" + row.hits + ")", selected: false });
             });
@@ -140,7 +140,7 @@ sap.ui.define([
                 var id = row[c.idField];
                 return {
                     id: id,
-                    name: row.name || String(id),
+                    name: row[c.title] || String(id),
                     image: c.image ? c.image.split("{ID}").join(encodeURIComponent(id)) : "",
                     info: c.fields.map(function (f) {
                         var value = row[f.name];

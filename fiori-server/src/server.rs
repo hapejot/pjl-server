@@ -445,6 +445,8 @@ fn load_dictionary(
     // Erst jetzt: ein Feld mit Festwertliste ist kein Textfeld mehr.
     ddic.validate_search_fields()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Suchfelder: {e}", file.label))?;
+    ddic.validate_title_fields()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltiges Titelfeld: {e}", file.label))?;
     ddic.validate_action_conditions()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Aktion: {e}", file.label))?;
     ddic.facet_searches()

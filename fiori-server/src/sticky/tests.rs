@@ -243,7 +243,7 @@ async fn new_validates_at_save_and_keeps_failed_sessions_editable() {
         .call(
             Method::POST,
             &format!("{path}/_Fields"),
-            json!({"name":"name","label":"Name","type":"Edm.String"}),
+            json!({"name":"code","label":"Code","type":"Edm.String"}),
             Some(id),
             StatusCode::CREATED,
         )
@@ -260,7 +260,7 @@ async fn new_validates_at_save_and_keeps_failed_sessions_editable() {
     assert_eq!(fixture.disk()["entities"][0]["name"], "Customer");
     assert_eq!(
         fixture.disk()["entities"][0]["fields"][0]["Atom"]["name"],
-        "Name"
+        "name"
     );
     assert_eq!(
         fixture.disk()["entities"][0]["fields"]
@@ -271,7 +271,7 @@ async fn new_validates_at_save_and_keeps_failed_sessions_editable() {
     );
     assert_eq!(
         fixture.disk()["entities"][0]["fields"][1]["Atom"]["name"],
-        "name"
+        "code"
     );
     assert_eq!(fixture.disk()["entities"][0]["draft_enabled"], false);
 }
@@ -426,7 +426,7 @@ async fn changeset_can_create_and_save_an_entity_tree_using_content_ids() {
         .iter()
         .map(|field| field["Atom"]["name"].clone())
         .collect::<Vec<_>>();
-    assert_eq!(fields, vec![json!("Name"), json!("code")]);
+    assert_eq!(fields, vec![json!("name"), json!("code")]);
 }
 
 #[tokio::test]
@@ -807,7 +807,7 @@ async fn designer_expansions_preserve_session_state_and_nullable_navigation_shap
     assert_eq!(parent["_Entities@odata.count"], 1);
     let fields = parent["_Entities"][0]["_Fields"].as_array().unwrap();
     assert_eq!(fields.len(), 2);
-    assert_eq!(fields[0]["name"], "Name");
+    assert_eq!(fields[0]["name"], "name");
     assert_eq!(fields[1]["name"], "code");
     for field in fields {
         assert!(field.get("IsActiveEntity").is_none());

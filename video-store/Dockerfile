@@ -34,10 +34,11 @@ WORKDIR /app
 COPY --from=build /out/ /app/
 COPY web /app/web
 
-RUN mkdir -p /app/export && chown -R appuser /app/export
+RUN mkdir -p /app/data /app/export && chown -R appuser /app/data /app/export
 
 USER appuser
 ENV PORT=8080 \
+    DATA_DIR=/app/data \
     WEB_ROOT=/app/web \
     TERM3270_PORT=3270 \
     TERM3270_BIND=0.0.0.0

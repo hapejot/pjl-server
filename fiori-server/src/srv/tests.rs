@@ -152,6 +152,42 @@ fn relationship_lookup_value_help_uses_context_filters() {
 }
 
 #[test]
+fn selected_empty_values_match_their_type() {
+    let mut ddic = DataDictionary::empty();
+    ddic.add_package(Package::new("core"));
+    let atom = |name: &str, edm: &str| -> FieldSpec {
+        serde_json::from_value(json!({"Atom": {"name": name, "label": name, "edm_type": edm}}))
+            .unwrap()
+    };
+    let types = [
+        ("width", "Edm.Int32"),
+        ("reviewed", "Edm.Boolean"),
+        ("seen_at", "Edm.DateTimeOffset"),
+        ("title", "Edm.String"),
+    ];
+    let entity = types
+        .iter()
+        .fold(EntitySpec::new("Video", "core", "Videos"), |e, (n, t)| {
+            e.field(atom(n, t))
+        });
+    ddic.add_entity(entity);
+    ddic.activate();
+    let video = ddic.active_entity("Video").unwrap();
+    let mut value = json!({});
+    let query = ODataQuery {
+        select: types.iter().map(|(n, _)| n.to_string()).collect(),
+        ..Default::default()
+    };
+
+    touch_selected_fields(&ddic, video, &mut value, &query);
+
+    assert_eq!(
+        value,
+        json!({"width": null, "reviewed": null, "seen_at": null, "title": ""})
+    );
+}
+
+#[test]
 fn selected_lookup_keys_keep_null_for_empty_values() {
     let mut ddic = DataDictionary::empty();
     ddic.add_package(Package::new("core"));

@@ -1442,7 +1442,12 @@ fn touch_selected_fields(
                         if ddic.fk_column(entity, name) == *field
                 )
             });
-            value[field] = if is_lookup_key {
+            // `""` ist nur fuer Texte ein gueltiger Wert; UI5 lehnt ihn bei Zahlen, Datum
+            // und Wahrheitswerten ab.
+            let is_text = spec
+                .field_by_name(field)
+                .is_none_or(|f| f.edm_type() == "Edm.String");
+            value[field] = if is_lookup_key || !is_text {
                 Value::Null
             } else {
                 json!("")

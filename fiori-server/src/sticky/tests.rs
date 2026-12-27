@@ -561,6 +561,13 @@ struct RejectPatch;
 
 #[async_trait::async_trait]
 impl crate::hook::Hook for RejectPatch {
+    fn read_hooks(&self, _: &str) -> data_store::ReadHooks {
+        data_store::ReadHooks {
+            before: true,
+            after: false,
+        }
+    }
+
     async fn before_read(
         &self,
         _: &crate::hook::Extender,

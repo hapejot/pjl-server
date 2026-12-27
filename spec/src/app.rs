@@ -22,7 +22,7 @@ pub struct App {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppUi {
-    /// Module relativ zu `<app>.ext`, z. B. `TagSearch` (Datei `TagSearch.js`).
+    /// Module relativ zu `<app>.ext`, z. B. `Player` (Datei `Player.js`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) modules: Vec<String>,
     /// Controller-Erweiterungen: Ziel-Controller und Controller relativ zu `<app>.ext`

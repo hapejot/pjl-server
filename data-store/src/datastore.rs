@@ -2,6 +2,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::error::StoreError;
 use crate::key::{EntityKey, KeyValue};
+use odata::apply::Grouping;
 use odata::query::ODataQuery;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -361,6 +362,15 @@ pub enum WriteOp {
     Delete(EntityKey),
 }
 
+/// Hooks, die Lesezugriffe auf ein Set veraendern.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadHooks {
+    /// Die Abfrage wird vor dem Lesen geaendert.
+    pub before: bool,
+    /// Gelesene Saetze werden geaendert oder entfernt.
+    pub after: bool,
+}
+
 #[async_trait::async_trait]
 pub trait DataStore: Send + Sync {
     fn component_info(&self) -> String;
@@ -389,6 +399,27 @@ pub trait DataStore: Send + Sync {
             None
         };
         Ok((records, count))
+    }
+
+    /// Gruppierte Kennzahlen (`$apply`). Aus `query` wirken `filter`, `orderby`, `top` und `skip`;
+    /// sortiert wird nach Gruppenfeldern (Pfad mit `/`) oder Namen der Kennzahlen.
+    async fn aggregate(
+        &self,
+        set_name: &str,
+        query: &ODataQuery,
+        grouping: &Grouping,
+    ) -> Result<Vec<Value>, StoreError> {
+        let _ = (set_name, query, grouping);
+        Err(StoreError::Unsupported(
+            "$apply wird von diesem Store nicht unterstuetzt".into(),
+        ))
+    }
+
+    /// Welche Lesezugriffe auf das Set aendern Hooks? Kennzahlen ueber Saetze, die ein Hook
+    /// ausblendet, darf es nicht geben.
+    fn read_hooks(&self, set_name: &str) -> ReadHooks {
+        let _ = set_name;
+        ReadHooks::default()
     }
 
     // -- Single Entity CRUD --

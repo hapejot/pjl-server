@@ -7,7 +7,7 @@
 //!    siehe `src/bin/video-ddic.rs`).
 //! 2. `video-import` baut dasselbe Modell aus der Quelldatenbank und schreibt die
 //!    Zeilen in den `PostgresStore` der Zieldatenbank (Parent vor Kind).
-//! 3. `video-runtime` serviert das Ergebnis aus derselben Zieldatenbank
+//! 3. `pjl-runtime` (Crate `fiori-server`) serviert das Ergebnis aus derselben Zieldatenbank
 //!    (`STORE_PG_URL`).
 //!
 //! Die Quelldatenbank wird nur lesend benutzt. Ziel ist eine eigene
@@ -36,18 +36,12 @@
 //! * `ON DELETE SET NULL` wird zur reinen Assoziation.
 //! * Die Cascade-Kette `Video -> VideoJob` (`video_jobs` haengt am Agent).
 //! * Eindeutigkeit bei zusammengesetzten und fehlenden Schluesseln.
-//! * `$apply`/Aggregation und sinnvolles `$search` existieren in diesem Repo nicht.
 //!
 //! # Typen im Ziel
 //!
 //! Die Markierung `TODO(pg-backend)` steht bei den Typabbildungen, die im
 //! Store als Text liegen (Dezimal, jsonb, Enums, vector).
 
-pub mod convert;
 pub mod import;
 pub mod introspect;
 pub mod map;
-pub mod player;
-pub mod status;
-pub mod tags;
-pub mod thumbnails;

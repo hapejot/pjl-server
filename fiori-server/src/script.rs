@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use data_store::{DataRecord, EntityKey, StoreError};
+use data_store::{DataRecord, EntityKey, ReadHooks, StoreError};
 use odata::query::ODataQuery;
 use script_hooks::ScriptHooks;
 use serde_json::{Value, json};
@@ -87,6 +87,14 @@ pub struct ScriptHook(pub Arc<ScriptHooks>);
 
 #[async_trait::async_trait]
 impl Hook for ScriptHook {
+    fn read_hooks(&self, set_name: &str) -> ReadHooks {
+        let entity = script_entity(set_name);
+        ReadHooks {
+            before: self.0.has_function(entity, "before_read"),
+            after: self.0.has_function(entity, "after_read"),
+        }
+    }
+
     async fn before(
         &self,
         _store: &Extender,
@@ -308,7 +316,7 @@ impl ScriptExtension {
                     header: action.header.then(|| HeaderButton {
                         text: action.label.clone(),
                     }),
-                    available_if: None,
+                    available_if: action.available_if.as_ref().map(Into::into),
                 });
             }
         }
@@ -351,6 +359,7 @@ impl ActionHandler for ScriptAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|e| ActionError::Failed(e.to_string()))?;
+        crate::extension::ensure_available(entity, &self.name, &record)?;
         let patch = self
             .hooks
             .action(script_entity(&self.set), &self.name, record)

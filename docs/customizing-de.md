@@ -118,7 +118,7 @@ Im `ui`-Block einer Entität:
 ```
 
 * `key`: Id des Abschnitts.
-* `title`: Text, auch `{{i18nKey}}`.
+* `title`: Text, auch `{{i18nKey}}`. Eigene Schlüssel stehen in `<MODEL_ROOT>/i18n.properties`.
 * `fragment`: Dateiname ohne `.fragment.xml`, liegt unter `<MODEL_ROOT>/ext/<app>/fragment/`.
 * `anchor` / `placement`: Position relativ zu einem Abschnitt (Standard: `GeneralSection`, `After`).
 * `hide_facets`: Standardfacetten der Navigation ausblenden (Id = `<navigation>Section`).
@@ -132,7 +132,7 @@ Im `ui`-Block einer Entität:
       "anchor": "name", "placement": "Before", "width": "120px" }
   ],
   "list_templates": [
-    { "key": "TagSearch", "label": "Tag-Suche", "fragment": "TagSearch" }
+    { "key": "Karte", "label": "Karte", "fragment": "Karte" }
   ]
 }
 ```
@@ -141,6 +141,69 @@ Im `ui`-Block einer Entität:
 * `list_templates`: zusätzlicher Tab (View) in der ListReport-Seite mit eigenem Fragment.
   Die Standardansicht bleibt erhalten.
 * Zusätzliche Views ohne eigenes Fragment: `list_views` im Entity-Schema (`name`, `columns`).
+
+### Facettensuche
+
+Eine Facettensuche ist ein fertiger Tab der Liste für Entitäten, die über eine Zuordnung mit
+Suchmerkmalen verbunden sind, z. B. Videos mit Tags oder Kontakte mit Themen. Der Tab bietet die Merkmale
+mit Trefferzahl an, darunter stehen die Treffer. Mehrere gewählte Merkmale gelten zusammen (UND), jede
+Auswahl verengt die angebotenen Merkmale.
+
+```json
+"ui": {
+  "facet_search": [
+    { "key": "TagSearch", "label": "Tag-Suche", "via": "_VideoTags", "to": "tag",
+      "filter": [{ "field": "deleted_at", "value": null }],
+      "facet_filter": [{ "field": "visible", "op": "ne", "value": false }],
+      "fields": ["duration_seconds"],
+      "image": "/proxy/Video/thumbnail/{ID}/0" }
+  ]
+}
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `key`, `label` | Schlüssel (Buchstaben, Ziffern, `_`) und Beschriftung des Tabs |
+| `via` | Sammelnavigation der Entität zur Zuordnung |
+| `to` | Navigation der Zuordnung zum Suchmerkmal |
+| `filter` | Bedingungen an die Treffer |
+| `facet_filter` | Bedingungen an die angebotenen Merkmale |
+| `fields` | Weitere Felder je Treffer, mit ihrem Anzeigeformat (`ui.format`) |
+| `image` | Bild je Treffer: Adresse auf diesem Server, `{ID}` steht für den Schlüssel |
+
+* Eine Bedingung vergleicht ein eigenes Feld der Entität: `op` ist `eq` (Standard) oder `ne`, `value` ein Text,
+  eine ganze Zahl, ein Wahrheitswert oder `null`. Mehrere Bedingungen gelten zusammen. Bei `ne` zählt ein
+  leeres Feld als ungleich.
+* Entität und Suchmerkmal brauchen ein Feld `name`, es ist der angezeigte Titel.
+* Mehrere Einträge ergeben mehrere Tabs. Sie lassen sich nicht miteinander kombinieren.
+* Fehler in der Angabe verhindern den Start mit einer Meldung.
+* Angeboten werden die 50 häufigsten Merkmale, weitere findet das Suchfeld. „Treffer in der Liste anzeigen“
+  übernimmt höchstens 200 Treffer.
+* Die Zahlen kommen aus `$apply` (siehe unten), auch mit dessen Einschränkung bei Leseskripten.
+* Der Designer zeigt die Facettensuche nicht an, erhält sie aber beim Speichern.
+* Eigene Controller können mit `FacetSearch.openNext(entity, key, id)` aus dem Modul `fiori/ext/FacetSearch` den
+  nächsten Treffer öffnen. Die Funktion liefert `false`, wenn es keinen gibt.
+
+### Gruppieren und Zählen (`$apply`)
+
+Die Schnittstelle kann Sätze gruppieren und zählen:
+
+```
+GET /Service/VideoTagSet?$apply=filter(IsActiveEntity eq true and video/deleted_at eq null)
+      /groupby((tag_ID,tag/name),aggregate(video_ID with countdistinct as hits))
+      &$orderby=hits desc,tag/name&$top=50
+```
+
+* Form: beliebig viele `filter(...)`, danach `groupby((Felder),aggregate(...))` oder nur `aggregate(...)`.
+  `aggregate` kann in `groupby` fehlen. Felder dürfen über einwertige Navigationen führen (`tag/name`).
+* Funktionen: `$count as x` und `<Feld> with countdistinct|min|max as x`. Summen und Mittelwerte gibt es nicht.
+* Daneben sind `$orderby`, `$top` und `$skip` möglich. `$filter`, `$search`, `$select`, `$expand` und `$count`
+  lehnt der Server zusammen mit `$apply` ab.
+* Ohne `IsActiveEntity eq true` zählen Entwürfe mit.
+* Skripte: `before_read` darf den Filter ergänzen, er gilt auch hier. Verändert ein Skript die gelesenen Sätze
+  (`after_read`) oder haben Entitäten auf den Navigationspfaden eigene Leseskripte, lehnt der Server ab,
+  damit die Zahlen nichts verraten, was der Benutzer nicht lesen darf.
+* In `$metadata` ist `$apply` nicht angekündigt. Fiori Elements würde sonst seine Tabellen umstellen.
 
 ## 7. Komponenten (wiederverwendbare Bausteine)
 
@@ -291,16 +354,15 @@ Auf App-Ebene (`apps[]` in `ddic.json`):
 
 ```json
 "ui": {
-  "modules": ["Player", "TagSearch"],
+  "modules": ["Player"],
   "controller_extensions": [
-    { "target": "sap.fe.templates.ObjectPage.ObjectPageController", "controller": "ObjectPageController" },
-    { "target": "sap.fe.templates.ListReport.ListReportController", "controller": "TagSearchController" }
+    { "target": "sap.fe.templates.ObjectPage.ObjectPageController", "controller": "MeinController" }
   ]
 }
 ```
 
 * `modules`: Datei `<app>/ext/<name>.js` als UI5-Modul `<app>.ext.<name>`. Im Video-Store also
-  `videos/ext/TagSearch.js` -> Modul `videos/ext/TagSearch`.
+  `videos/ext/Player.js` -> Modul `videos/ext/Player`.
 * `controller_extensions`: `controller` ist der Dateiname ohne `.controller.js`. Die Datei heißt
   `<controller>.controller.js` (siehe Abschnitt 10).
 
@@ -316,14 +378,11 @@ mit dem App-Namen (`apps[].name`):
 <MODEL_ROOT>/ext/
   videos/                        <- App "videos"
     Player.js                    -> Modul videos/ext/Player
-    TagSearch.js                 -> Modul videos/ext/TagSearch
-    ObjectPageController.controller.js
-    TagSearchController.controller.js
+    MeinController.controller.js
     fragment/
       Player.fragment.xml        -> "fragment": "Player"
       Thumbnails.fragment.xml
       PreviewColumn.fragment.xml
-      TagSearch.fragment.xml
 ```
 
 Die Dateien werden unter `/ext/<app>/` ausgeliefert. Der UI5-Namespace ist `<app>.ext`.
@@ -393,6 +452,16 @@ fn action_starten(ctx) {
 ```
 
 `list` zeigt den Button in der Listentabelle, `header` auf der Object Page.
+
+Mit `available_if` gibt es die Aktion nur, wenn ein eigenes Feld (`Edm.Boolean` oder `Edm.String`)
+den angegebenen Wert hat. Die Object Page blendet den Button sonst aus, ein Aufruf der
+Schnittstelle endet mit Status 400:
+
+```json
+{ "name": "convert", "label": "Konvertieren", "header": true,
+  "available_if": { "field": "is_streamable", "equals": false } }
+```
+
 Der OData-Aufruf ist `POST /Service/<Entity>Set(<Schlüssel>)/Service.starten`
 mit leerem JSON-Objekt. `ctx.record` enthält den gelesenen Satz, `ctx.patch` die
 zu ändernden Felder. Die Funktion muss `ctx` mit einem nichtleeren Patch
@@ -419,7 +488,7 @@ Der Server prüft beim Start Aktionsnamen und Skriptfunktionen. Gibt es für ein
 Set ein Skript, muss es alle Aktionen des Sets enthalten; jede Aktion muss in
 genau einem Skript implementiert sein. Änderungen an der
 DDIC erfordern einen Neustart, Änderungen an Skripten werden wie bei Hooks
-nachgeladen. Fehlt eine Funktion nach dem Nachladen, schlägt ihr Aufruf fehl.
+nachgeladen, außer bei einem Modell aus einem ZIP. Fehlt eine Funktion nach dem Nachladen, schlägt ihr Aufruf fehl.
 Im Designer bleiben die Definitionen erhalten, werden aber noch nicht über
 eigene Designer-Felder gepflegt.
 
@@ -429,11 +498,59 @@ kein atomarer Read-Modify-Write: parallele Änderungen können dazwischenliegen.
 Bei Mehrfachauswahl wird jeder Satz separat behandelt, nicht gemeinsam gebucht.
 Für produktive Buchungen mit Konsistenzanforderungen ist dies nicht geeignet.
 
+### Weiterleitungen (Bilder, Videos, Dateien)
+
+Der Browser lädt Bilder und Videos am besten über den Server, sonst scheitert er an CORS oder an nicht
+erreichbaren Rechnern im internen Netz. Eine Entität deklariert dafür Weiterleitungen:
+
+```json
+"proxies": [
+  { "name": "thumbnail", "upstream": "media", "content_type": "image/jpeg", "cache_seconds": 86400 }
+]
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `name` | Name in der Adresse und in der Skriptmethode `proxy_<name>:` (Buchstaben, Ziffern, `_`) |
+| `upstream` | Name des Zieldienstes in `PROXY_UPSTREAMS` |
+| `content_type` | Typ der Antwort, wenn der Zieldienst keinen oder nur `application/octet-stream` nennt |
+| `cache_seconds` | So lange darf der Browser die Antwort behalten; ohne Angabe entscheidet der Browser |
+
+Den Pfad beim Zieldienst liefert das Smalltalk-Skript `<Entity>.st`; in Rhai gibt es das nicht.
+`self` ist der Datensatz und kann nicht geändert werden, `ctx payload` enthält die weiteren Abschnitte
+der Adresse als Texte:
+
+```smalltalk
+"/proxy/Video/thumbnail/<ID>/<Nummer>"
+proxy_thumbnail: ctx [
+    ctx payload size = 1 ifFalse: [self error: 'Nummer des Vorschaubilds fehlt'].
+    ^self agent_ID, '/thumbnail/', self ID, '/', (ctx payload at: 1)
+]
+```
+
+Die Adresse des Zieldienstes steht nur in der Serverkonfiguration, hier
+`PROXY_UPSTREAMS=media=http://medien:9000/proxy`. Der Aufruf `GET /proxy/Video/thumbnail/<ID>/0` holt dann
+`http://medien:9000/proxy/<agent_ID>/thumbnail/<ID>/0`.
+
+* Das Skript liefert den Pfad als normalen Text, der Server kodiert Sonderzeichen. `?` und `#` werden
+  Teil des Pfads, eine Abfrage lässt sich nicht anhängen. Pfade mit `.` oder `..` als Abschnitt lehnt
+  der Server ab. Umleitungen folgt er nur innerhalb des Zieldienstes.
+* Gelesen wird der aktive Satz, sonst der Entwurf. `File find: ...` und Ähnliches im Skript finden nur
+  aktive Sätze.
+* `Range` und die bedingten Header (`If-None-Match` usw.) werden durchgereicht, Videos lassen sich also
+  spulen. Andere Header gehen nicht an den Zieldienst, auch nicht der Benutzer.
+* Antworten: `404` bei unbekanntem Satz, bei `self error:` und wenn der Zieldienst 404 meldet; `502`, wenn
+  er nicht erreichbar ist oder einen anderen Fehler meldet; `503`, wenn er in `PROXY_UPSTREAMS` fehlt;
+  `504` bei Zeitüberschreitung; `500` bei Fehlern im Skript.
+* Zugriffe und der letzte Fehler stehen in `/status` unter `proxies` und in der 3270-Ansicht `proxy`.
+* Ohne `AUTH_REQUIRED` kann jeder mit Zugriff auf den Server die Weiterleitungen aufrufen.
+
 ## 12. Rust-Extensions
 
 Für Routen, Actions und Logik, die nicht in Rhai passt, implementiert man den Trait
 `fiori_server::extension::Extension` (`fiori-server/src/extension.rs`) und reicht die Erweiterung
-an `server::run_with` weiter. Beispiel: `video-store/src/bin/video-runtime.rs`.
+an `server::run_with` weiter. Dafür braucht es ein eigenes
+Binary nach dem Vorbild von `fiori-server/src/bin/pjl-runtime.rs`.
 
 Der Trait bietet u. a. `routes`, `object_page_content`, `list_views`, `list_columns`, `hidden_fields`,
 `ui5_modules`, `controller_extensions`, `hooks`, `actions`. Für reine Anzeige ist das nicht nötig,
@@ -445,6 +562,7 @@ das lässt sich über `ui` lösen.
 |---|---|---|
 | `--model-root` | `MODEL_ROOT` | Gemeinsame Modellquelle mit `ddic.json`, `scripts/` und `ext/` (Pflicht) |
 | `--ddic-overlay` | `DDIC_OVERLAY` | Overlay zur `ddic.json` (Listenansichten, Facetten) |
+| `--proxy-upstream` | `PROXY_UPSTREAMS` | Zieldienste der Weiterleitungen (Abschnitt 11) |
 
 Ein Overlay (`overlay/ddic.overlay.json`) ergänzt die Basis, ohne sie zu verändern. Es eignet sich für
 Dinge, die nicht bei jeder Migration neu erzeugt werden sollen. Mit `entities[].data_points` lassen

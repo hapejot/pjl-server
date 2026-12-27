@@ -1,10 +1,11 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, RwLock},
 };
 
+use file_repo::{DirRepository, FileRepository};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use st::{
     Interpreter, InterpreterError,
@@ -91,6 +92,11 @@ Object subclass: ApplicationLog [
         <primitive: Pjl_ApplicationLog_write>
         ^self
     ]
+]
+
+Object subclass: PjlBase64 [
+    "Der Text als UTF-8, in Base64 mit Fuellzeichen."
+    PjlBase64 class >> encode: text [ <primitive: Pjl_Base64_encode> ]
 ]
 
 "Eine zerlegte URL. Alle Texte sind dekodiert."
@@ -388,6 +394,7 @@ fn build_interpreter() -> Result<Interpreter, InterpreterError> {
     interpreter.register_primitive("Pjl_Store_create", Arc::new(store::create))?;
     interpreter.register_primitive("Pjl_Store_patch", Arc::new(store::patch))?;
     interpreter.register_primitive("Pjl_Store_delete", Arc::new(store::delete))?;
+    interpreter.register_primitive("Pjl_Base64_encode", Arc::new(url::base64))?;
     interpreter.register_primitive("Pjl_Url_parse", Arc::new(url::parse))?;
     interpreter.register_primitive("Pjl_Url_build", Arc::new(url::build))?;
     Ok(interpreter)
@@ -452,7 +459,8 @@ struct Inner {
     runtime: RwLock<Arc<Runtime>>,
     scripts: RwLock<BTreeMap<String, String>>,
     errors: RwLock<BTreeMap<String, String>>,
-    dir: RwLock<PathBuf>,
+    /// Quelle der Skripte (Verzeichnis oder ZIP).
+    repo: Arc<dyn FileRepository>,
     /// Feldnamen je Entitaet, aus denen die Zugriffsmethoden entstehen.
     fields: RwLock<BTreeMap<String, Vec<String>>>,
     /// Ereignismethoden, die ein Skript selbst definiert oder von einer eigenen Oberklasse
@@ -462,6 +470,8 @@ struct Inner {
 
 /// Praefix fuer Methoden der Klassenseite in `Inner::handlers`.
 const CLASS_SIDE: &str = "class ";
+const BEFORE_READ: &[&str] = &["class beforeRead:", "beforeRead:"];
+const AFTER_READ_LIST: &[&str] = &["afterRead:", "class afterReadList:"];
 const CLASS_EVENTS: [&str; 2] = ["beforeRead:", "afterReadList:"];
 const EVENTS: [&str; 14] = [
     "beforeCreate:",
@@ -487,6 +497,8 @@ enum Receiver {
         base: &'static str,
         mode: &'static str,
     },
+    /// Wie `Record` ohne Aenderungen; die Antwort der Methode ist das Ergebnis.
+    Reader,
     /// Die Klasse selbst.
     Class,
     /// Jeder Satz der Liste im Payload.
@@ -521,15 +533,7 @@ pub struct SmalltalkHooks {
 impl SmalltalkHooks {
     pub fn load(dir: impl AsRef<Path>) -> anyhow::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        let inner = Arc::new(Inner {
-            runtime: RwLock::new(Arc::new(Runtime::build()?)),
-            scripts: RwLock::new(BTreeMap::new()),
-            errors: RwLock::new(BTreeMap::new()),
-            dir: RwLock::new(dir.clone()),
-            fields: RwLock::new(BTreeMap::new()),
-            handlers: RwLock::new(BTreeMap::new()),
-        });
-        inner.reload()?;
+        let inner = Inner::load(Arc::new(DirRepository::new(&dir)))?;
         let watcher_inner = inner.clone();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let mut watcher =
@@ -561,6 +565,15 @@ impl SmalltalkHooks {
         })
     }
 
+    /// Laedt Skripte aus einer beliebigen Quelle, z. B. einem ZIP. Ohne Beobachtung:
+    /// Aenderungen wirken nur ueber `reload()`.
+    pub fn load_from(repo: Arc<dyn FileRepository>) -> anyhow::Result<Self> {
+        Ok(Self {
+            inner: Inner::load(repo)?,
+            _watcher: None,
+        })
+    }
+
     pub fn reload(&self) -> anyhow::Result<usize> {
         self.inner.reload()?;
         Ok(self.inner.errors.read().unwrap().len())
@@ -589,6 +602,14 @@ impl SmalltalkHooks {
     }
 
     pub fn has_action(&self, entity: &str, name: &str) -> bool {
+        self.has_method(entity, &format!("action_{name}:"))
+    }
+
+    pub fn has_proxy(&self, entity: &str, name: &str) -> bool {
+        self.has_method(entity, &format!("proxy_{name}:"))
+    }
+
+    fn has_method(&self, entity: &str, method: &str) -> bool {
         let x = self.inner.scripts.read().unwrap();
         let c = x.contains_key(entity);
         if c {
@@ -600,8 +621,8 @@ impl SmalltalkHooks {
             }
         }
         c && x.get(entity).is_some_and(|source| {
-            let r = source.contains(&format!("action_{name}:"));
-            trace!("checking source for action_{name}: -> {r:?}");
+            let r = source.contains(method);
+            trace!("checking source for {method} -> {r:?}");
             r
         })
     }
@@ -684,7 +705,7 @@ impl SmalltalkHooks {
         key: Option<serde_json::Value>,
         query: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
-        if !self.handles(entity, &["class beforeRead:", "beforeRead:"]) {
+        if !self.handles(entity, BEFORE_READ) {
             return Ok(());
         }
         let kind = if key.is_some() { "entity" } else { "list" };
@@ -706,7 +727,7 @@ impl SmalltalkHooks {
         payload: &mut serde_json::Value,
     ) -> Result<(), SmalltalkError> {
         let methods: &[&str] = match kind {
-            "list" => &["afterRead:", "class afterReadList:"],
+            "list" => AFTER_READ_LIST,
             _ => &["afterRead:"],
         };
         if !self.handles(entity, methods) {
@@ -761,6 +782,38 @@ impl SmalltalkHooks {
         }
     }
 
+    /// Pfad einer Weiterleitung aus `proxy_<name>:`. `ctx payload` enthaelt die weiteren
+    /// Abschnitte der aufgerufenen Adresse als Texte.
+    pub fn proxy_path(
+        &self,
+        entity: &str,
+        name: &str,
+        record: &serde_json::Value,
+        parameters: &[&str],
+    ) -> Result<String, SmalltalkError> {
+        let parameters = serde_json::json!(parameters);
+        let context = Context {
+            record: Some(record),
+            payload: Some(&parameters),
+            ..Context::new(entity, "proxy", "entity")
+        };
+        let method = format!("proxy_{name}:");
+        match self.call(entity, &method, &context, &Receiver::Reader)? {
+            Value::String(path) => path.to_rust_string().map_err(SmalltalkError::Script),
+            _ => Err(SmalltalkError::Script(format!(
+                "{entity}.{method} muss den Pfad als Text liefern"
+            ))),
+        }
+    }
+
+    /// Reagiert das Skript vor bzw. nach dem Lesen von Listen?
+    pub fn read_events(&self, entity: &str) -> (bool, bool) {
+        (
+            self.handles(entity, BEFORE_READ),
+            self.handles(entity, AFTER_READ_LIST),
+        )
+    }
+
     /// Reagiert das Skript auf mindestens eine der Methoden?
     fn handles(&self, entity: &str, methods: &[&str]) -> bool {
         self.inner.scripts.read().unwrap().contains_key(entity)
@@ -785,6 +838,9 @@ impl SmalltalkHooks {
         source.push_str(&match receiver {
             Receiver::Record { base, mode } => format!(
                 "^PjlEntity pjlResult: (({class} pjlFor: ctx base: {base} mode: '{mode}') {method} ctx) or: ctx"
+            ),
+            Receiver::Reader => format!(
+                "^({class} pjlFor: ctx base: ctx record mode: 'none') {method} ctx"
             ),
             Receiver::Class => format!("^PjlEntity pjlResult: ({class} {method} ctx) or: ctx"),
             Receiver::EachRecord => format!("^{class} pjlReadList: ctx"),
@@ -1208,12 +1264,25 @@ fn replaces_builtin(interpreter: &Interpreter, name: &str, source: &str) -> Opti
 }
 
 impl Inner {
+    fn load(repo: Arc<dyn FileRepository>) -> anyhow::Result<Arc<Self>> {
+        let inner = Arc::new(Self {
+            runtime: RwLock::new(Arc::new(Runtime::build()?)),
+            scripts: RwLock::new(BTreeMap::new()),
+            errors: RwLock::new(BTreeMap::new()),
+            repo,
+            fields: RwLock::new(BTreeMap::new()),
+            handlers: RwLock::new(BTreeMap::new()),
+        });
+        inner.reload()?;
+        Ok(inner)
+    }
+
     /// Liefert die Meldungen zu unzulaessigen Skriptnamen; alle Fehler stehen im Status.
     fn reload(&self) -> anyhow::Result<Vec<String>> {
-        let dir = self.dir.read().unwrap().clone();
-        let names = std::fs::read_dir(&dir)?
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| entry.file_name().into_string().ok())
+        let names = self
+            .repo
+            .list("")?
+            .into_iter()
             .filter(|name| name.ends_with(".st"))
             .collect::<BTreeSet<_>>();
 
@@ -1221,12 +1290,19 @@ impl Inner {
         let mut errors = BTreeMap::new();
         for name in names {
             let entity = stem(&name).unwrap_or(&name);
-            match std::fs::read_to_string(dir.join(&name)) {
+            let source = self
+                .repo
+                .read(&name)
+                .map_err(|error| error.to_string())
+                .and_then(|data| {
+                    String::from_utf8(data.to_vec()).map_err(|error| error.to_string())
+                });
+            match source {
                 Ok(source) => {
                     sources.insert(entity.to_string(), source);
                 }
                 Err(error) => {
-                    errors.insert(name, error.to_string());
+                    errors.insert(name, error);
                 }
             }
         }

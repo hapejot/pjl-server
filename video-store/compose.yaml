@@ -55,6 +55,8 @@ services:
       DDIC_OVERLAY: overlay/ddic.overlay.json
       # App-Assets (Fragmente, Module, Controller): ext/<app>/ unter /ext/<app>/.
       MODEL_ROOT: zip:///app/app.zip
+      # Dienst fuer Vorschaubilder und Videos, siehe `proxies` in ddic.json.
+      PROXY_UPSTREAMS: media=http://nuc:9000/proxy
       STORE_PG_URL: postgres://video:video@db:5432/video
       PORT: "8080"
       RUST_LOG: info
@@ -64,7 +66,7 @@ services:
     volumes:
       - ../video-store.zip:/app/app.zip:ro
       - ./dump:/app/dump
-    entrypoint: ["/app/video-runtime"]
+    entrypoint: ["/app/pjl-runtime"]
     restart: unless-stopped
 
 volumes:

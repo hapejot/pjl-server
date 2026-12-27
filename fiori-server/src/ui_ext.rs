@@ -22,16 +22,19 @@ use axum::{
 use file_repo::FileRepository;
 use serde_json::{Value, json};
 use spec::data_dictionary::DataDictionary;
-use spec::{DisplayFormat, EntityUi, FieldSpec};
+use spec::{DisplayFormat, EntityUi, FacetSearchPlan, FieldSpec};
 
 use crate::AppState;
 use crate::extension::Extension;
 use crate::repo_serve;
 
 const FORMAT_JS: &str = include_str!("ui_format.js");
+const FACET_SEARCH_JS: &str = include_str!("ui_facet_search.js");
+const FACET_CONTROLLER_JS: &str = include_str!("ui_facet_search_controller.js");
 const COMPONENTS_JS: &str = include_str!("ui_components_controller.js");
 /// Controller-Erweiterung fuer alle Komponenten-Verwendungen (Modul `fiori.ext.ComponentsController`).
 const COMPONENTS_CONTROLLER: &str = "fiori.ext.ComponentsController";
+const FACET_FRAGMENT: &str = include_str!("ui_facet_search.fragment.xml");
 const XML: &str = "application/xml; charset=utf-8";
 const JS: &str = "application/javascript; charset=utf-8";
 
@@ -72,6 +75,8 @@ pub struct UiExtension {
     ext: Option<Arc<dyn FileRepository>>,
     /// Module je App (`<app>/ext/<modul>`).
     modules: Vec<String>,
+    /// Facettensuchen (Tabs der Liste).
+    facet_searches: Vec<FacetSearchPlan>,
     /// Controller-Erweiterungen je App: (Ziel, `<app>.ext.<controller>`).
     controller_exts: Vec<(String, String)>,
 }
@@ -162,7 +167,13 @@ impl UiExtension {
                     fragment,
                 });
         }
+        // Beim Laden des Dictionarys geprueft.
+        let facet_searches = ddic.facet_searches().unwrap_or_else(|error| {
+            tracing::error!("Facettensuche: {error}");
+            Vec::new()
+        });
         Self {
+            facet_searches,
             components,
             formatted,
             hidden,
@@ -306,13 +317,43 @@ fn section_fragment(fields: &[FormattedField]) -> String {
     )
 }
 
+/// Kennung einer Facettensuche in Fragment und Modell.
+fn facet_id(plan: &FacetSearchPlan) -> String {
+    format!("{}__{}", plan.entity, plan.key)
+}
+
+/// Modul `fiori/ext/FacetSearchConfig`: Kennung -> aufgeloeste Suche.
+fn facet_config_js(plans: &[FacetSearchPlan]) -> String {
+    let config: serde_json::Map<_, _> = plans.iter().map(|p| (facet_id(p), json!(p))).collect();
+    format!(
+        "sap.ui.define([], function () {{ return {}; }});",
+        Value::Object(config)
+    )
+}
+
+/// Tab einer Facettensuche. Zustand im Modell `facetsearch`, Logik in `ui_facet_search.js`.
+fn facet_fragment(plan: &FacetSearchPlan) -> String {
+    let image = match plan.image {
+        Some(_) => {
+            r#"<Image src="{facetsearch>image}" alt="{facetsearch>name}" width="200px" densityAware="false" press="fiori.ext.FacetSearch.open"/>"#
+        }
+        None => "",
+    };
+    FACET_FRAGMENT
+        .replace("__ID__", &facet_id(plan))
+        .replace("__IMAGE__", image)
+}
+
 impl Extension for UiExtension {
     fn routes(&self, _state: AppState) -> Router {
         let formatted = self.formatted.clone();
         let components = self.components.clone();
+        let facet_searches = Arc::new(self.facet_searches.clone());
+        let facet_config = facet_config_js(&self.facet_searches);
         let fragments = move |Path(file): Path<String>| {
             let formatted = formatted.clone();
             let components = components.clone();
+            let facet_searches = facet_searches.clone();
             async move {
                 let name = match file.strip_suffix(".fragment.xml") {
                     Some(n) if is_safe_name(n) => n.to_string(),
@@ -322,6 +363,14 @@ impl Extension for UiExtension {
                     let found = components.values().flatten().find(|c| c.fragment == name);
                     return match found {
                         Some(c) => ([(header::CONTENT_TYPE, XML)], c.xml.clone()).into_response(),
+                        None => (StatusCode::NOT_FOUND, "").into_response(),
+                    };
+                }
+                if let Some(id) = name.strip_prefix("FacetSearch__") {
+                    return match facet_searches.iter().find(|plan| facet_id(plan) == id) {
+                        Some(plan) => {
+                            ([(header::CONTENT_TYPE, XML)], facet_fragment(plan)).into_response()
+                        }
                         None => (StatusCode::NOT_FOUND, "").into_response(),
                     };
                 }
@@ -356,6 +405,18 @@ impl Extension for UiExtension {
                 "/ext/fiori/ComponentsController.controller.js",
                 get(|| async { ([(header::CONTENT_TYPE, JS)], COMPONENTS_JS) }),
             )
+            .route(
+                "/ext/fiori/FacetSearch.js",
+                get(|| async { ([(header::CONTENT_TYPE, JS)], FACET_SEARCH_JS) }),
+            )
+            .route(
+                "/ext/fiori/FacetSearchConfig.js",
+                get(move || async move { ([(header::CONTENT_TYPE, JS)], facet_config) }),
+            )
+            .route(
+                "/ext/fiori/FacetSearchController.controller.js",
+                get(|| async { ([(header::CONTENT_TYPE, JS)], FACET_CONTROLLER_JS) }),
+            )
             .route("/ext/fiori/fragment/{file}", get(fragments));
         if let Some(repo) = self.ext.clone() {
             let apps = self.assets.clone();
@@ -386,6 +447,9 @@ impl Extension for UiExtension {
 
     fn ui5_modules(&self) -> Vec<String> {
         let mut out = vec!["fiori/ext/Format".into()];
+        if !self.facet_searches.is_empty() {
+            out.push("fiori/ext/FacetSearch".into());
+        }
         out.extend(self.modules.iter().cloned());
         out
     }
@@ -395,6 +459,12 @@ impl Extension for UiExtension {
         let target = "sap.fe.templates.ObjectPage.ObjectPageController";
         if !self.components.is_empty() && !out.iter().any(|(t, _)| t == target) {
             out.push((target.to_string(), COMPONENTS_CONTROLLER.to_string()));
+        }
+        if !self.facet_searches.is_empty() {
+            out.push((
+                "sap.fe.templates.ListReport.ListReportController".into(),
+                "fiori.ext.FacetSearchController".into(),
+            ));
         }
         out
     }
@@ -409,11 +479,12 @@ impl Extension for UiExtension {
         out
     }
 
-    /// Listenansichten mit eigenem Fragment (`ui.list_templates`).
+    /// Listenansichten mit eigenem Fragment (`ui.list_templates`) und Facettensuchen.
     fn list_views(&self, entity: &str) -> Vec<Value> {
         let (Some(ns), Some(ui)) = (self.fragment_ns(entity), self.entity_ui.get(entity)) else {
             return Vec::new();
         };
+        let searches = self.facet_searches.iter().filter(|p| p.entity == entity);
         ui.list_templates()
             .iter()
             .map(|t| {
@@ -423,6 +494,13 @@ impl Extension for UiExtension {
                     "template": format!("{ns}.{}", t.fragment()),
                 })
             })
+            .chain(searches.map(|plan| {
+                json!({
+                    "key": plan.key,
+                    "label": plan.label,
+                    "template": format!("fiori.ext.fragment.FacetSearch__{}", facet_id(plan)),
+                })
+            }))
             .collect()
     }
 

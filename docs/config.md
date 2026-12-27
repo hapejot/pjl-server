@@ -173,7 +173,7 @@ Festwertliste anlegen (`ValueListSet`), Werte anlegen (`ValueSet` mit `list_ID`)
 
 ## 2c. Skripte (Hooks)
 
-Aus `scripts/` innerhalb von `MODEL_ROOT` lädt die Runtime Rhai-Skripte, eine Datei `<Entität>.rhai` pro Entität. Sie können Lese- und Schreibzugriffe prüfen oder verändern:
+Aus `scripts/` innerhalb von `MODEL_ROOT` lädt die Runtime Skripte in Rhai (`<Entität>.rhai`) und Smalltalk (`<Entität>.st`), auch aus einem ZIP. Sie können Lese- und Schreibzugriffe prüfen oder verändern:
 
 - `before_<op>` / `after_<op>` für `create`, `patch`, `delete`, `draft_edit`, `draft_activate`, `draft_prepare`
 - `before_read` (Query, z. B. `$filter` ergänzen oder reduzieren) und `after_read` (einmal pro Request; Listen dürfen Sätze ändern oder entfernen)
@@ -253,6 +253,7 @@ Jede Option kann als CLI-Flag oder über die angegebene Umgebungsvariable gesetz
 | `--store-pg-url` | `STORE_PG_URL` | – (SQLite) | PostgreSQL-Verbindung |
 | `--term3270-port` | `TERM3270_PORT` | deaktiviert | Port der optionalen 3270-Statusschnittstelle |
 | `--term3270-bind` | `TERM3270_BIND` | `127.0.0.1` | Lauschadresse der 3270-Schnittstelle |
+| `--proxy-upstream` | `PROXY_UPSTREAMS` | – | Zieldienste der Weiterleitungen als `name=http://host/pfad`, mehrere mit Komma getrennt; ohne Zugangsdaten in der Adresse. Siehe `customizing-de.md`, Abschnitt 11 |
 | `--fiori-root` | `FIORI_ROOT` | – | Optionale Quelle zusätzlicher oder überschreibender Web-Assets (`file://` oder `zip://`); hat Vorrang vor `WEB_ROOT` |
 | `--model-root` | `MODEL_ROOT` | erforderlich | Gemeinsame Quelle für Modell, Skripte und Extensions (`file://` oder `zip://`; Designer nur Dateisystem) |
 

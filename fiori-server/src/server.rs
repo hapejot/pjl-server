@@ -60,63 +60,16 @@ pub async fn run_with(
 
     // Skripte zuletzt registriert: ihre Hooks liegen aussen und sehen jeden Request zuerst.
     if let Some(dir) = &sources.scripts {
-        let has_smalltalk = dir.fs_dir.as_ref().is_some_and(|path| {
-            std::fs::read_dir(path).is_ok_and(|entries| {
-                entries.filter_map(|entry| entry.ok()).any(|entry| {
-                    entry.path().extension().is_some_and(|ext| ext == "st")
-                })
-            })
-        });
-        if has_smalltalk {
-            let path = dir.fs_dir.as_ref().expect("Smalltalk scripts require a filesystem source");
-            let hooks = smalltalk_hooks::SmalltalkHooks::load(path)
-                .with_context(|| format!("cannot load Smalltalk scripts '{}'", dir.label))?;
-            // Wie in `AppState::new`: Der Designer arbeitet ohne Entwuerfe.
-            let mut script_ddic = base.clone();
-            if config.designer {
-                script_ddic.disable_drafts();
-            }
-            let smalltalk_extension =
-                crate::smalltalk::SmalltalkExtension::new(hooks).with_actions(&script_ddic)?;
-            for action in smalltalk_extension.actions() {
-                anyhow::ensure!(
-                    crate::extension::find_action(&extensions, &action.set, &action.name).is_none(),
-                    "{}: Aktion '{}' ist bereits registriert",
-                    action.set,
-                    action.name
-                );
-            }
-            extensions.push(Arc::new(smalltalk_extension));
-        }
-        let has_rhai = dir.fs_dir.as_ref().is_some_and(|path| {
-            std::fs::read_dir(path).is_ok_and(|entries| {
-                entries.filter_map(|entry| entry.ok()).any(|entry| {
-                    entry.path().extension().is_some_and(|ext| ext == "rhai")
-                        || entry.path().join("components").is_dir()
-                })
-            })
-        });
-        if has_rhai {
-            let hooks = match &dir.fs_dir {
-                Some(path) => script_hooks::ScriptHooks::load(path),
-                None => script_hooks::ScriptHooks::load_from(dir.repo.clone(), dir.label.clone()),
-            }
-            .with_context(|| format!("cannot load scripts '{}'", dir.label))?;
-            crate::script::bind_components(&hooks, &base)
-                .with_context(|| format!("components in '{}'", dir.label))?;
-            let script_extension = crate::script::ScriptExtension::new(hooks).with_actions(&base)?;
-            for action in script_extension.actions() {
-                anyhow::ensure!(
-                    crate::extension::find_action(&extensions, &action.set, &action.name).is_none(),
-                    "{}: Aktion '{}' ist bereits registriert",
-                    action.set,
-                    action.name
-                );
-            }
-            extensions.push(Arc::new(script_extension));
-        }
+        add_scripts(
+            dir,
+            &base,
+            config.designer,
+            &config.proxy_upstreams,
+            &mut extensions,
+        )?;
     }
     crate::extension::ensure_actions_bound(&base, &extensions)?;
+    crate::proxy::ensure_scripts(&base, sources.scripts.as_ref().map(|dir| dir.repo.as_ref()))?;
 
     // Generische UI-Erweiterung aus den `ui`-Bloecken der ddic.json (Formate, ausgeblendete
     // Felder, App-Assets). Wird nach den Skripten eingetragen, damit sie nicht ueberschrieben werden.
@@ -191,6 +144,74 @@ pub async fn run_with(
         info!("store persisted to '{}'", config.data_dir.display());
     }
     Ok(())
+}
+
+/// Skripte beider Sprachen als Erweiterungen anhaengen, aus Verzeichnis oder ZIP.
+fn add_scripts(
+    dir: &crate::sources::DirRef,
+    base: &DataDictionary,
+    designer: bool,
+    upstreams: &crate::proxy::Upstreams,
+    extensions: &mut crate::extension::Extensions,
+) -> anyhow::Result<()> {
+    if has_scripts(dir, "", ".st")? {
+        let hooks = match &dir.fs_dir {
+            Some(path) => smalltalk_hooks::SmalltalkHooks::load(path),
+            None => smalltalk_hooks::SmalltalkHooks::load_from(dir.repo.clone()),
+        }
+        .with_context(|| format!("cannot load Smalltalk scripts '{}'", dir.label))?;
+        // Wie in `AppState::new`: Der Designer arbeitet ohne Entwuerfe.
+        let mut script_ddic = base.clone();
+        if designer {
+            script_ddic.disable_drafts();
+        }
+        let smalltalk_extension =
+            crate::smalltalk::SmalltalkExtension::new(hooks).with_actions(&script_ddic)?;
+        for action in smalltalk_extension.actions() {
+            anyhow::ensure!(
+                crate::extension::find_action(extensions, &action.set, &action.name).is_none(),
+                "{}: Aktion '{}' ist bereits registriert",
+                action.set,
+                action.name
+            );
+        }
+        if let Some(proxies) = smalltalk_extension.proxies(upstreams)? {
+            extensions.push(Arc::new(proxies));
+        }
+        extensions.push(Arc::new(smalltalk_extension));
+    }
+    if has_scripts(dir, "", ".rhai")? || has_scripts(dir, "components", ".rhai")? {
+        let hooks = match &dir.fs_dir {
+            Some(path) => script_hooks::ScriptHooks::load(path),
+            None => script_hooks::ScriptHooks::load_from(dir.repo.clone(), dir.label.clone()),
+        }
+        .with_context(|| format!("cannot load scripts '{}'", dir.label))?;
+        crate::script::bind_components(&hooks, base)
+            .with_context(|| format!("components in '{}'", dir.label))?;
+        let script_extension = crate::script::ScriptExtension::new(hooks).with_actions(base)?;
+        for action in script_extension.actions() {
+            anyhow::ensure!(
+                crate::extension::find_action(extensions, &action.set, &action.name).is_none(),
+                "{}: Aktion '{}' ist bereits registriert",
+                action.set,
+                action.name
+            );
+        }
+        extensions.push(Arc::new(script_extension));
+    }
+    Ok(())
+}
+
+/// Gibt es im Skriptverzeichnis (oder in `sub`) Dateien mit dieser Endung?
+fn has_scripts(dir: &crate::sources::DirRef, sub: &str, suffix: &str) -> anyhow::Result<bool> {
+    if !dir.repo.exists(sub) {
+        return Ok(false);
+    }
+    let names = dir
+        .repo
+        .list(sub)
+        .with_context(|| format!("cannot list scripts '{}'", dir.label))?;
+    Ok(names.iter().any(|name| name.ends_with(suffix)))
 }
 
 /// Wartet auf SIGINT (Ctrl+C) oder SIGTERM (z. B. `docker stop`).
@@ -424,6 +445,10 @@ fn load_dictionary(
     // Erst jetzt: ein Feld mit Festwertliste ist kein Textfeld mehr.
     ddic.validate_search_fields()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Suchfelder: {e}", file.label))?;
+    ddic.validate_action_conditions()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltige Aktion: {e}", file.label))?;
+    ddic.facet_searches()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltige Facettensuche: {e}", file.label))?;
     info!(
         "dictionary '{}': {} entities, {} apps",
         file.label,
@@ -567,6 +592,46 @@ fn router(
 mod tests {
     use super::*;
     use data_store::{DataStore, EntityKey};
+    use std::io::Write;
+
+    #[test]
+    fn scripts_of_both_languages_load_from_zip() {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut buffer);
+        for (name, text) in [
+            ("scripts/A.st", "PjlEntity subclass: A [ action_go: ctx [ ^ctx ] ]"),
+            ("scripts/B.rhai", "fn action_go(ctx) { ctx }"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let repo: Arc<dyn file_repo::FileRepository> = Arc::new(
+            file_repo::ZipRepository::from_bytes(buffer.into_inner().into(), &Default::default())
+                .unwrap(),
+        );
+        let dir = crate::sources::DirRef {
+            repo: file_repo::scoped(repo, "scripts").unwrap(),
+            fs_dir: None,
+            label: "zip".into(),
+        };
+        let entity = |name: &str| {
+            json!({"name": name, "package": "test", "type_name_plural": name, "fields": [],
+                "actions": [{"name": "go", "label": "Go"}]})
+        };
+        let base: DataDictionary = serde_json::from_value(json!({
+            "packages": [{"name": "test"}], "entities": [entity("A"), entity("B")],
+            "relationships": [], "apps": []
+        }))
+        .unwrap();
+
+        let mut extensions = Vec::new();
+        add_scripts(&dir, &base, false, &Default::default(), &mut extensions).unwrap();
+
+        crate::extension::ensure_actions_bound(&base, &extensions).unwrap();
+        assert_eq!(extensions.len(), 2);
+    }
     use serde_json::json;
 
     #[tokio::test]

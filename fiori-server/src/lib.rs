@@ -20,6 +20,7 @@ pub mod extension;
 pub mod flp;
 pub mod hook;
 pub mod overlay;
+pub mod proxy;
 pub mod repo_serve;
 pub mod script;
 mod script_store;

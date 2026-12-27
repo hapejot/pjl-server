@@ -24,6 +24,7 @@ use tracing::*;
 
 use crate::AppState;
 
+mod aggregate;
 mod metadata;
 use metadata::metadata;
 
@@ -873,7 +874,11 @@ async fn get_handler(
                 .into_response();
         }
     };
-    match resolve_get_path(&state, &query, &path_struct.segments).await {
+    let result = match params.get("$apply") {
+        Some(raw) => aggregate::resolve(&state, &params, query, &path_struct.segments, raw).await,
+        None => resolve_get_path(&state, &query, &path_struct.segments).await,
+    };
+    match result {
         Ok(result) => result.into_response(),
         Err(e) => e.into_response(),
     }
@@ -1442,7 +1447,12 @@ fn touch_selected_fields(
                         if ddic.fk_column(entity, name) == *field
                 )
             });
-            value[field] = if is_lookup_key {
+            // `""` ist nur fuer Texte ein gueltiger Wert; UI5 lehnt ihn bei Zahlen, Datum
+            // und Wahrheitswerten ab.
+            let is_text = spec
+                .field_by_name(field)
+                .is_none_or(|f| f.edm_type() == "Edm.String");
+            value[field] = if is_lookup_key || !is_text {
                 Value::Null
             } else {
                 json!("")

@@ -400,11 +400,10 @@ Darstellungen für Actions. Einstiegspunkte sind die passenden Generatoren unter
 ### 8.6 Konfiguration und Deployment (`compose.yaml`, `Dockerfile`)
 
 * Umgebungsvariablen: `PORT`, `DATA_DIR`, `WEB_ROOT`, `MODEL_ROOT`, `RUST_LOG`,
-  zusätzlich für die Video-Erweiterung `THUMBNAIL_BASE_URL` (Default `http://nuc:9000/proxy`).
+  `PROXY_UPSTREAMS` mit dem Dienst `media` für Vorschaubilder und Videos (10.10).
 * Authentifizierung: `AUTH_USER_HEADER` (Standard `X-Forwarded-User`) und `AUTH_REQUIRED`
   (Standard aus). Details in 10.12.
-* Das Runtime-Image startet `/app/video-runtime` (nicht mehr `pjl-runtime`). `video-runtime`
-  ist `pjl-runtime` plus die Video-Erweiterungen aus Abschnitt 10.
+* Das Runtime-Image startet `/app/pjl-runtime`. Ein eigenes Binary braucht der Video-Store nicht mehr.
 * `WEB_ROOT` für eigene statische Assets. Liegt dort eine App-Datei, wird sie über den
   Fallback-Dienst ausgeliefert; Standarddateien müssen nicht auf der Festplatte liegen.
 * Migration erneut auslösen: `docker compose ... run --rm migrate --force`.
@@ -445,10 +444,10 @@ Vollständiges Beispiel: Abschnitt 10.
 | `fiori-server/src/hook.rs` | Hooks für Laufzeitlogik |
 | `fiori-server/src/server.rs` | Routing und Start, `run_with(config, extensions)` |
 | `fiori-server/src/extension.rs` | Trait `Extension`, Zusammenführen der Object-Page-Beiträge |
-| `video-store/src/bin/video-runtime.rs` | Startet den Server mit den Video-Erweiterungen |
-| `video-store/src/thumbnails.rs` | Video-Erweiterung: Proxy, Custom Section, i18n-Routen |
+| `fiori-server/src/bin/pjl-runtime.rs` | Startet den Server |
+| `video-store/scripts/Video.st` | Aktion „Konvertieren“, Pfade für Vorschaubilder und Videos |
 | `video-store/fragments/Thumbnails.fragment.xml` | Fragment der Custom Section |
-| `video-store/i18n/*.properties` | Sprachdateien (Standard Deutsch, `_en`, `_de`) |
+| `video-store/i18n.properties` | Zusätzliche Texte (Abschnitte, Spalten), siehe 10.6 |
 | `docs/draft-de.md` | Draft-Verhalten (Spezifikation) |
 
 ---
@@ -491,19 +490,20 @@ zusammengeführt. Bei gleichem Schlüssel gewinnt die später eingehängte Erwei
 
 ### 10.2 Einhängen
 
-`video-store/src/bin/video-runtime.rs`:
+Der Video-Store läuft ohne Rust-Erweiterung mit `pjl-runtime`. Wer eine braucht, baut ein eigenes Binary
+nach dem Vorbild von `fiori-server/src/bin/pjl-runtime.rs`, das `run_with` aufruft:
 
 ```rust
-let extensions: fiori_server::extension::Extensions = vec![
-    Arc::new(VideoThumbnails::from_env()),
-    Arc::new(MeineErweiterung::new()),          // neu hinzufügen
-];
+let config = ServerConfig::parse(ServerMode::Runtime);
+let extensions: fiori_server::extension::Extensions = vec![Arc::new(MeineErweiterung::new())];
 server::run_with(config, extensions).await
 ```
 
-Die Erweiterung braucht ein `pub mod` in `video-store/src/lib.rs`, damit das Binary sie sieht.
+Dieses Binary muss dann auch im `Dockerfile` gebaut und gestartet werden.
 
-### 10.3 Rezept A: Eigene Route (z. B. Proxy oder Datenendpoint)
+### 10.3 Rezept A: Eigene Route (z. B. Datenendpoint)
+
+Für Bilder und Dateien anderer Dienste ist keine eigene Route nötig, siehe 10.10.
 
 ```rust
 use std::sync::Arc;
@@ -597,7 +597,7 @@ async fn fragment() -> impl IntoResponse {
   <FlexBox wrap="Wrap" items="{ path: '_VideoThumbnails',
                                parameters: { $orderby: 'thumbnail_index' },
                                templateShareable: false }">
-    <Image src="{= '/ext/video/thumbnail/' + ${video_ID} + '/' + ${thumbnail_index} }"
+    <Image src="{= '/proxy/Video/thumbnail/' + ${video_ID} + '/' + ${thumbnail_index} }"
            width="200px" densityAware="false" class="sapUiTinyMargin" />
   </FlexBox>
 </core:FragmentDefinition>
@@ -631,7 +631,7 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 
 ```xml
 <core:FragmentDefinition xmlns="sap.m" xmlns:core="sap.ui.core">
-  <Image src="{= '/ext/video/thumbnail/' + ${ID} + '/0' }" width="96px"
+  <Image src="{= '/proxy/Video/thumbnail/' + ${ID} + '/0' }" width="96px"
          densityAware="false" class="sapUiTinyMarginTopBottom" />
 </core:FragmentDefinition>
 ```
@@ -641,14 +641,14 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
   `@com.sap.vocabularies.UI.v1.LineItem.columns` ein.
 * `anchor` verweist auf den Schlüssel einer bestehenden Spalte (hier `name`).
 
-### 10.6 Sprachdateien (i18n)
+### 10.6 Texte (i18n)
 
-* Dateien in `video-store/i18n/`: `i18n.properties` (Standard, Deutsch), `i18n_en.properties`,
-  `i18n_de.properties`. Jede enthält dieselben Schlüssel.
-* Ausliefern über feste Routen unter `/apps/Video/i18n/...` (siehe `thumbnails.rs`, Funktionen
-  `i18n_default`, `i18n_de`, `i18n_en`).
+* Eigene Texte stehen in `<MODEL_ROOT>/i18n.properties`, hier `video-store/i18n.properties`. Der
+  fiori-server mischt sie mit den Bezeichnungen aus der `ddic.json` und liefert sie für alle Apps aus.
+* Keine eigenen Routen unter `/apps/<App>/i18n/` anlegen: Sie ersetzen die Datei des Servers, und
+  die Oberfläche zeigt dann `Video.name` statt „Name“.
+* Es gibt eine Datei für alle Sprachen.
 * Verwendung in Manifest-Werten als `{{schluessel}}` (Section-Titel, Spalten-Header).
-* Neuer Schlüssel: in **alle drei** Dateien eintragen, sonst zeigt die Oberfläche den Schlüssel.
 
 ### 10.7 Entwicklungszyklus
 
@@ -670,11 +670,11 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 - [ ] Ziel klar: Route, Section, Spalte, Sprachtext oder Kombination
 - [ ] Datei im `video-store` (nicht im `fiori-server`)
 - [ ] Trait-Methoden implementiert, die tatsächlich gebraucht werden
-- [ ] In `video-runtime.rs` eingehängt
+- [ ] Im eigenen Binary eingehängt (10.2)
 - [ ] Fragment-Route entspricht dem Template-Namen (Punkte werden zu Schrägstrichen)
-- [ ] Alle i18n-Schlüssel in `i18n.properties`, `_de` und `_en`
+- [ ] Alle i18n-Schlüssel in `i18n.properties`
 - [ ] Facet-Schlüssel mit `visible: false` ausgeblendet, falls Standard-Facet ersetzt wird
-- [ ] Bilder/Daten nur same-origin über eigene Route laden (siehe 10.10)
+- [ ] Bilder/Daten nur same-origin laden (siehe 10.10)
 - [ ] `cargo test` und `cargo check --workspace` grün
 - [ ] Image neu gebaut, Browser hart neu geladen, Konsole geprüft
 
@@ -683,21 +683,22 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 | Symptom                                                         | Ursache                                              | Lösung                                            |
 | --------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------- |
 | Section erscheint nicht, kein Fehler                            | Template-Name falsch oder Fragment-Route fehlt       | Namen und Route abgleichen (10.4 Schritt 3)       |
-| 404 auf `.../Component-preload.js` oder `.../i18n_*.properties` | Namespace nicht gemappt oder Datei fehlt             | Mapping über `ui5_paths`, Routen für i18n anlegen |
+| 404 auf `.../Component-preload.js` oder `.../i18n_*.properties` | Namespace nicht gemappt oder Datei fehlt             | Mapping über `ui5_paths` |
 | Bild-URL mit `null` (`/thumbnail/null/...`)                     | `$expand` im Draft liefert kein `video`              | Fremdschlüssel direkt lesen (`video_ID`, `${ID}`) |
 | `FormatException` bei Datum                                     | Mikrosekunden oder leerer String                     | Normalisierung im Import (`datetime_offset`)      |
-| CORS/Private-Network-Fehler im Browser                          | Seite lädt Bild direkt von fremdem Host (`nuc:9000`) | Proxy same-origin über eigene Route               |
+| CORS/Private-Network-Fehler im Browser                          | Seite lädt Bild direkt von fremdem Host (`nuc:9000`) | Weiterleitung des Servers (10.10)                 |
 | Änderung an Fragment wirkt nicht                                | Eingebettet per `include_str!`, altes Image läuft    | Image neu bauen                                   |
 | Alte Oberfläche trotz neuem Image                               | Browser-Cache                                        | Strg+F5                                           |
-| Schlüssel statt Text in der Oberfläche                          | i18n-Schlüssel in einer Sprachdatei fehlt            | in allen Dateien ergänzen                         |
+| Schlüssel statt Text in der Oberfläche                          | Schlüssel fehlt oder eigene i18n-Route               | `i18n.properties` ergänzen, Route entfernen (10.6) |
 
 ### 10.10 Regeln für Bilder und Fremddienste
 
-* Die Oberfläche lädt nur von der eigenen Origin. Externe Dienste über eine eigene Route
-  (Proxy) anbinden, die serverseitig abruft.
-* Der Proxy holt Daten mit einem HTTP-Client. Im `video-store` ist `reqwest` (rustls) eingebunden.
-* Upstream-Adresse über Umgebungsvariable konfigurieren (`THUMBNAIL_BASE_URL`), nicht fest
-  im Code.
+* Die Oberfläche lädt nur von der eigenen Origin. Externe Dienste bindet der Server über
+  Weiterleitungen an: `proxies` in `ddic.json`, der Pfad in `scripts/Video.st`, die Adresse in
+  `PROXY_UPSTREAMS`. Beschreibung: `docs/customizing-de.md`, Abschnitt 11.
+* `/proxy/Video/thumbnail/<ID>/<n>` ruft `<media>/<agent_ID>/thumbnail/<ID>/<n>` ab.
+* `/proxy/Video/stream/<ID>` ruft `<media>/<agent_ID>/stream/<Base64 des Dateipfads>` ab. Der Pfad besteht
+  aus `Volume.mount_path` und `File.relative_path` der ersten aktiven Datei des Videos.
 
 ### 10.12 Authentifizierung (Auth-Proxy)
 
@@ -712,39 +713,28 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
   sonst kann ein Client die Identität selbst vorgeben. Die Runtime darf außerdem nur über den
   Proxy erreichbar sein (kein direkter Port nach außen).
 
-### 10.13 Tag-Facetten (Index)
+### 10.13 Tag-Suche
 
-* `video-store/src/tag_index.rs`: In-Memory-Index. Pro Tag eine sortierte Video-Liste, pro Video
-  eine sortierte Tag-Liste. Die Auswahl ist UND-verknüpft. Facetten sind nur Tags mit mindestens
-  einem Treffer zur Auswahl, absteigend nach Trefferzahl.
-* `video-store/src/tags.rs`: Endpunkt `GET /ext/video/tags/facets?selected=<id>,<id>&top=20`.
-  Antwort `{ "matches": n, "tags": [{ "id", "name", "count" }] }`. `503` solange der Index lädt,
-  `400` bei unbekannter Tag-ID.
-* Tags mit `visible = false` werden beim Aufbau ausgeschlossen, samt ihren Zuordnungen. Sie
-  erscheinen nicht als Facette und sind nicht wählbar (`400`). Fehlt das Feld, gilt der Tag als sichtbar.
-* Der Index wird beim Start im Hintergrund aus `VideoTagSet` und `TagSet` aufgebaut. Änderungen
-  an Tag-Zuordnungen wirken erst nach Neustart.
-* Lasttest (100.000 Videos, 1,5 Mio Zuordnungen, Release): Aufbau ca. 2 s; Facetten ohne Auswahl
-  aus der vorberechneten Rangliste unter 1 ms; eine Auswahl ca. 10 ms; zwei Auswahl unter 1 ms.
-  Ausführen mit `cargo test -p video-store --release benchmark_production_scale -- --ignored --nocapture`.
+* Tab „Tag-Suche“ der Videoliste: `facet_search` am `Video` in `ddic.json`, eigener Code ist nicht nötig.
+  Beschreibung: `docs/customizing-de.md`, Abschnitt 6 „Facettensuche“.
+* Gelöschte Videos (`deleted_at`) zählen nicht, Tags mit `visible = false` werden nicht angeboten.
+* **Nächstes Video**: Am Ende eines Videos öffnet `ext/videos/Player.js` über
+  `FacetSearch.openNext` das nächste Video der Trefferliste und startet es.
+* **Laufzeit** mit 100.000 Videos und 1,5 Mio Zuordnungen (PostgreSQL 17, Debug-Build): Trefferliste
+  0,02 s bis 1,6 s je nach Häufigkeit der Tags, Tags mit Trefferzahl etwa 2 s ohne Auswahl und
+  0,02 s bis 2,1 s mit Auswahl.
 
-### 10.14 Tag-Suche (eigene Seite)
+### 10.14 Aktion „Konvertieren“
 
-* Seite: `/ext/video/tagsearch/` (`video-store/tagsearch/index.html`, `App.js`). Eigenständige
-  UI5-Anwendung mit sap.m, lädt UI5 vom CDN (`1.139.0`).
-* Tag-Auswahl (MultiComboBox) mit den Top-20-Facetten. Gewählte Tags bleiben sichtbar.
-  Die Auswahl ist UND-verknüpft. Jede Änderung lädt Facetten und Trefferliste neu.
-* Trefferliste über `GET /ext/video/tags/videos?selected=<ids>&skip=0&top=100`. Sortiert nach Name,
-  seitenweise (Button "Weitere Videos laden"). Vorschau je Zeile über `/ext/video/thumbnail/<ID>/0`.
-* **Warum nicht OData-Filter**: `_VideoTags/any(...)` läuft im Store ohne Index über ca. 1,6 Mio
-  Zuordnungen. Lokaler Test mit 2 Tags: über 120 s ohne Antwort. Deshalb liefert der Index die Liste.
-* Konsistenz: Trefferzahl der Liste und `matches` der Facetten kommen aus derselben Berechnung.
-* Die Seite ist vorerst nicht im Launchpad. Verlinkung ist ein offener Punkt.
+* Definition in `ddic.json` (`actions` am Video), Umsetzung in `scripts/Video.st`. Das Skript legt einen
+  `VideoJob` an; die Abarbeitung übernimmt der Agent.
+* `available_if` bietet die Aktion nur bei `is_streamable = false` an. Die Schnittstelle prüft dasselbe.
+* Mit offenem Entwurf zum Video wird die Aktion abgelehnt.
 
 ### 10.11 Grenzen
 
-* Fragmente und Routen sind zur Compile-Zeit eingebettet. Änderungen erfordern einen Rebuild.
-* Der Designer-Modus kennt keine Erweiterungen; nur `video-runtime` und eigene Binaries mit
+* Routen sind Code, Änderungen erfordern einen Rebuild. Fragmente, Module und Skripte liegen im Modellverzeichnis.
+* Der Designer-Modus kennt keine Rust-Erweiterungen, `pjl-runtime` auch nicht; nur eigene Binaries mit
   `run_with`.
 * `thumbnail_index 0` ist Konvention für das "erste" Bild. Videos ohne diesen Index zeigen ein
   leeres Bild.

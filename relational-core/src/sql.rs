@@ -58,6 +58,10 @@ pub mod query {
     use crate::ddl::{quote, DRAFT_ADMIN_COLUMN};
     use crate::dialect::Dialect;
 
+    mod aggregate;
+    use aggregate::PathJoins;
+    pub use aggregate::{AggregateColumn, AggregateSql};
+
     /// Spalte der Sicht, die den Aktivierungszustand des Zwillings traegt.
     pub const SIBLING_IS_ACTIVE: &str = "SiblingEntity/IsActiveEntity";
     /// Draft-Verwaltungsdaten des Zwillings.
@@ -87,10 +91,11 @@ pub mod query {
     /// Nebeneffekt, auf den Verlass ist: Zeilen, die der `LEFT JOIN` nur
     /// von der rechten Seite beisteuert, haben `IsActiveEntity IS NULL`. Fuer
     /// sie ist der erste Zweig NULL und der zweite falsch - sie fallen heraus.
-    fn shadow_predicate(dialect: &dyn Dialect) -> String {
+    fn shadow_predicate(dialect: &dyn Dialect, prefix: &str) -> String {
         format!(
-            "({is_draft} OR {sibling} IS NULL)",
-            is_draft = dialect.bool_predicate(&quote(IS_ACTIVE_COLUMN), false),
+            "({is_draft} OR {prefix}{sibling} IS NULL)",
+            is_draft =
+                dialect.bool_predicate(&format!("{prefix}{}", quote(IS_ACTIVE_COLUMN)), false),
             sibling = quote(SIBLING_IS_ACTIVE),
         )
     }
@@ -169,6 +174,8 @@ pub mod query {
         /// Gesetzt, solange ein `any` als Join-Teilmenge uebersetzt wird: to-one-
         /// Navigationen werden dann als LEFT JOIN gesammelt statt als Subselect.
         lambda_joins: Option<Vec<String>>,
+        /// Gesetzt bei `$apply`: Pfade der Wurzelzeile werden zu Joins statt zu Subselects.
+        path_joins: Option<PathJoins<'a>>,
         aliases: usize,
         root_referenced: bool,
     }
@@ -186,6 +193,7 @@ pub mod query {
                 select: vec![],
                 scope: None,
                 lambda_joins: None,
+                path_joins: None,
                 aliases: 0,
                 root_referenced: false,
             }
@@ -224,7 +232,7 @@ pub mod query {
             }
             conditions.extend(self.raw_filters.iter().cloned());
             if shadow {
-                conditions.push(shadow_predicate(self.dialect));
+                conditions.push(shadow_predicate(self.dialect, ""));
             }
             let condition_sql = conditions.join(" AND ");
             if !joins.is_empty() {
@@ -289,10 +297,14 @@ pub mod query {
             if self.scope.is_some() || !only_var(predicate, var) {
                 return Ok(None);
             }
-            let [nav] = collection.as_slice() else {
+            let Some((nav, parents)) = collection.split_last() else {
                 return Ok(None);
             };
-            let set = self.set;
+            // Ohne Pfad-Joins waere die Elternzeile ein Subselect in der Join-Bedingung.
+            if !parents.is_empty() && self.path_joins.is_none() {
+                return Ok(None);
+            }
+            let set = self.set_at(parents)?;
             let Ok(assoc) = set.get_association(nav) else {
                 return Ok(None);
             };
@@ -336,8 +348,8 @@ pub mod query {
                         a = quote(&alias)
                     ),
                     format!(
-                        " AND {join_alias}.{active_out} = {}.{is}",
-                        quote(ROOT_ALIAS)
+                        " AND {join_alias}.{active_out} = {}",
+                        self.parent_column(parents, IS_ACTIVE_COLUMN)?
                     ),
                 )
             } else {
@@ -353,9 +365,8 @@ pub mod query {
                 a = quote(&alias),
             );
             Ok(Some(format!(
-                "JOIN ({sub}) AS {join_alias} ON {join_alias}.{key_out} = {}.{}{on}",
-                quote(ROOT_ALIAS),
-                quote(ID_COLUMN),
+                "JOIN ({sub}) AS {join_alias} ON {join_alias}.{key_out} = {}{on}",
+                self.parent_column(parents, ID_COLUMN)?,
             )))
         }
 
@@ -428,17 +439,67 @@ pub mod query {
             let column = match parts {
                 [name] => self.column(name)?,
                 [name, ..] if name == "SiblingEntity" => self.sibling_column(parts)?,
+                _ if self.path_joins.is_some() => return self.joined_value(parts),
                 _ => {
                     self.root_referenced = true;
                     return self.navigation_value(ROOT_ALIAS, self.set, parts);
                 }
             };
-            if self.scope.is_some() {
+            if self.scope.is_some() || self.path_joins.is_some() {
                 self.root_referenced = true;
                 Ok(format!("{}.{}", quote(ROOT_ALIAS), column))
             } else {
                 Ok(column)
             }
+        }
+
+        /// Bedingung, die vom Ziel einer Navigation den Entwurf nimmt, sonst den aktiven Satz.
+        fn draft_first(&mut self, target: &EntitySet, target_alias: &str) -> String {
+            let draft_alias = self.fresh_alias();
+            let target_active = format!("{}.{}", quote(target_alias), quote(IS_ACTIVE_COLUMN));
+            let draft_active = format!("{}.{}", quote(&draft_alias), quote(IS_ACTIVE_COLUMN));
+            format!(
+                " AND ({} OR NOT EXISTS (SELECT 1 FROM {} AS {} WHERE {}.{} = {}.{} AND {}))",
+                self.dialect.bool_predicate(&target_active, false),
+                quote(&target.name),
+                quote(&draft_alias),
+                quote(&draft_alias),
+                quote(ID_COLUMN),
+                quote(target_alias),
+                quote(ID_COLUMN),
+                self.dialect.bool_predicate(&draft_active, false),
+            )
+        }
+
+        /// Set am Ende eines Pfads aus to-one-Navigationen, von der Wurzel aus.
+        fn set_at(&self, path: &[String]) -> Result<&'a EntitySet, StoreError> {
+            path.iter().try_fold(self.set, |set, nav| {
+                let assoc = set
+                    .get_association(nav)
+                    .map_err(|e| StoreError::Metadata(e.to_string()))?;
+                if assoc.cardinality != Cardinality::ToOne {
+                    return Err(unsupported(format!("Pfad ueber Collection {nav}")));
+                }
+                self.require_schema()?
+                    .set(&assoc.target_set)
+                    .map_err(|e| StoreError::Metadata(e.to_string()))
+            })
+        }
+
+        /// Spalte der Zeile, an der die Collection eines Lambdas haengt. Nur ausserhalb des
+        /// Lambda-Rumpfs aufrufen.
+        fn parent_column(
+            &mut self,
+            parents: &[String],
+            column: &str,
+        ) -> Result<String, StoreError> {
+            if parents.is_empty() {
+                self.root_referenced = true;
+                return Ok(format!("{}.{}", quote(ROOT_ALIAS), quote(column)));
+            }
+            let mut path = parents.to_vec();
+            path.push(column.to_string());
+            self.field(&path)
         }
 
         fn navigation_value(
@@ -479,20 +540,7 @@ pub mod query {
                 quote(column)
             );
             if target.draft_enabled {
-                let draft_alias = self.fresh_alias();
-                let target_active = format!("{}.{}", quote(&target_alias), quote(IS_ACTIVE_COLUMN));
-                let draft_active = format!("{}.{}", quote(&draft_alias), quote(IS_ACTIVE_COLUMN));
-                join.push_str(&format!(
-                    " AND ({} OR NOT EXISTS (SELECT 1 FROM {} AS {} WHERE {}.{} = {}.{} AND {}))",
-                    self.dialect.bool_predicate(&target_active, false),
-                    quote(&target.name),
-                    quote(&draft_alias),
-                    quote(&draft_alias),
-                    quote(ID_COLUMN),
-                    quote(&target_alias),
-                    quote(ID_COLUMN),
-                    self.dialect.bool_predicate(&draft_active, false),
-                ));
+                join.push_str(&self.draft_first(target, &target_alias));
             }
             let value = self.navigation_value(&target_alias, target, rest)?;
             Ok(format!(
@@ -583,13 +631,10 @@ pub mod query {
             if self.scope.is_some() {
                 return Err(unsupported("verschachtelte Lambda-Ausdruecke".to_string()));
             }
-            let [nav] = collection else {
-                return Err(unsupported(format!(
-                    "Lambda ueber Pfad {}",
-                    collection.join("/")
-                )));
+            let Some((nav, parents)) = collection.split_last() else {
+                return Err(unsupported("Lambda ohne Navigation"));
             };
-            let set = self.set;
+            let set = self.set_at(parents)?;
             let assoc = set
                 .get_association(nav)
                 .map_err(|e| StoreError::Metadata(e.to_string()))?;
@@ -608,21 +653,18 @@ pub mod query {
 
             let alias = self.fresh_alias();
             self.root_referenced = true;
-            let root = quote(ROOT_ALIAS);
             let mut join = format!(
-                "{}.{} = {}.{}",
+                "{}.{} = {}",
                 quote(&alias),
                 quote(column),
-                root,
-                quote(ID_COLUMN)
+                self.parent_column(parents, ID_COLUMN)?
             );
             if child.draft_enabled && set.draft_enabled {
                 join.push_str(&format!(
-                    " AND {}.{} = {}.{}",
+                    " AND {}.{} = {}",
                     quote(&alias),
                     quote(IS_ACTIVE_COLUMN),
-                    root,
-                    quote(IS_ACTIVE_COLUMN)
+                    self.parent_column(parents, IS_ACTIVE_COLUMN)?
                 ));
             }
             let from = format!("{} AS {}", quote(&child.name), quote(&alias));

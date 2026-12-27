@@ -1054,3 +1054,8 @@ async fn activated_draft_removes_its_admin_row() {
     store.draft_activate(ORDERS, &draft(1)).await.unwrap();
     assert_eq!(store.count_draft_admin().await, before);
 }
+
+#[tokio::test]
+async fn grouped_counts() {
+    conformance::aggregates(&*store().await).await;
+}

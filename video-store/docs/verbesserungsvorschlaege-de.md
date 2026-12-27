@@ -186,7 +186,7 @@ für Schreibzugriffe übernehmen.
 
 ### 5.1 Trait ohne Versionierung und ohne Registrierung per Konfiguration (Priorität mittel, Aufwand M)
 
-- **Beleg**: Erweiterungen werden in `video-runtime.rs` fest verdrahtet.
+- **Beleg**: Erweiterungen werden im eigenen Binary über `run_with` fest verdrahtet.
 - **Vorschlag**: Konfigurierbare Auswahl (z. B. über Feature-Flags oder eine Konfigurationsdatei)
   und eine Versionsnummer des Traits, damit externe Crates kompatibel bleiben.
 

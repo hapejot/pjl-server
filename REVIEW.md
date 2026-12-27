@@ -263,10 +263,9 @@ automatisch behebbar.
 
 ### Anwendungen: `video-store`, `hexagon_contacts_rs`
 
-- `video-store`: eigene Routen für Streaming, Thumbnails, Tag-Suche. Der
-  Stream-Pfad wird aus Mount + relativem Pfad gebildet (`src/player.rs:190`);
-  es gibt Pfad-Join-Tests (`src/player/path_tests.rs`), Routen- und
-  Fehlerfalltests fehlen. Das Verzeichnis ist lokal 324 MB groß
+- `video-store`: eigene Route nur noch für die Trefferzahlen der Tag-Suche. Streaming
+  und Thumbnails laufen über die Weiterleitungen des Servers; der Stream-Pfad entsteht in
+  `scripts/Video.st` (Test: `tests/proxy.rs`). Das Verzeichnis ist lokal 324 MB groß
   (überwiegend ungetrackte Daten) – sicherstellen, dass `.gitignore` greift.
 - `hexagon_contacts_rs`: eigenständige Demo (eigenes `Cargo.lock`, kein
   Workspace-Member, keine Verwendung durch andere Crates). Sollte entweder
@@ -281,7 +280,7 @@ automatisch behebbar.
 | Getrackte Scratch-Dateien | `tmp.txt`, `run3270`, `req.http`, `ascii-latex-md.py`, `ddic-report.jq`, `srv-3270-feature-requests.md` im Root | Nach `scripts/`, `docs/` verschieben oder löschen |
 | Ungetrackte Artefakte im Root | `crm.zip`, `video-store.zip`, `dump.sql`, `tmp.*`, `log`, `active-ddic.json`, `ddic.json` | Ins `tmp/` bzw. außerhalb des Repos |
 | Große lokale Verzeichnisse | `tmp/` 1,8 GB, `sapui5-1.153.0/` 1,7 GB, `node_modules/` 31 MB | Ignoriert (ok); SAPUI5 ggf. per Skript laden statt manuell ablegen |
-| `Cargo.lock` | in `.gitignore` | Für einen Workspace mit Binaries (`pjl-runtime`, `video-runtime`, CLI-Tools) **committen** – reproduzierbare Builds und Docker-Images |
+| `Cargo.lock` | in `.gitignore` | Für einen Workspace mit Binaries (`pjl-runtime`, CLI-Tools) **committen** – reproduzierbare Builds und Docker-Images |
 | `.gitignore` | Einträge doppelt/überlappend (`rel-data` und `rel-data/data.sqlite`, `data.sqlite`) | Konsolidieren |
 | `Dockerfile.V1` | ignoriert, aber im Root vorhanden | Entfernen, falls obsolet |
 | Gemischte Sprachen | `package.json`/`tsconfig.json` im Root nur für das DDIC-Diagramm | Ggf. in `fiori-server/frontend/` verlagern |

@@ -1,7 +1,14 @@
 use super::{Annotation, Collection, PropertyValue, Record};
-use spec::AtomValueList;
+use spec::{AtomValueList, data_dictionary::DataDictionary};
+
+/// `true`, wenn das Zielset der Wertehilfe `$search` unterstuetzt.
+pub(crate) fn is_searchable_set(ddic: &DataDictionary, set_name: &str) -> bool {
+    ddic.active_entity_by_setname(set_name)
+        .is_some_and(|entity| !entity.searchable_fields().is_empty())
+}
 
 pub(crate) fn annotations_for_atom_value_list(
+    ddic: &DataDictionary,
     name: &str,
     value_list: &AtomValueList,
 ) -> Vec<Annotation> {
@@ -10,6 +17,7 @@ pub(crate) fn annotations_for_atom_value_list(
             list_id,
             prefer_dialog,
         } => value_list_annotations(
+            ddic,
             "FieldValueListItemsSet",
             *prefer_dialog,
             Collection::new()
@@ -63,7 +71,7 @@ pub(crate) fn annotations_for_atom_value_list(
                         .add(PropertyValue::new("Constant").string(filter.value())),
                 );
             }
-            value_list_annotations(entity_set, *prefer_dialog, parameters)
+            value_list_annotations(ddic, entity_set, *prefer_dialog, parameters)
         }
     }
 }
@@ -75,13 +83,14 @@ pub(crate) fn value_list_parameter_in(local_property: &str, target_property: &st
 }
 
 fn value_list_annotations(
-    collection_path: impl Into<String>,
+    ddic: &DataDictionary,
+    collection_path: &str,
     prefer_dialog: bool,
     parameters: Collection,
 ) -> Vec<Annotation> {
     let mut annotations = vec![value_list_annotation(
         collection_path,
-        prefer_dialog,
+        prefer_dialog && is_searchable_set(ddic, collection_path),
         parameters,
     )];
     if !prefer_dialog {
@@ -92,13 +101,13 @@ fn value_list_annotations(
 
 pub(crate) fn value_list_annotation(
     collection_path: impl Into<String>,
-    prefer_dialog: bool,
+    search_supported: bool,
     parameters: Collection,
 ) -> Annotation {
     Annotation::new("Common.ValueList").record(
         Record::new("Common.ValueListType")
             .add(PropertyValue::new("CollectionPath").string(collection_path))
-            .add(PropertyValue::new("SearchSupported").boolean(prefer_dialog))
+            .add(PropertyValue::new("SearchSupported").boolean(search_supported))
             .add(PropertyValue::new("Parameters").collection(parameters)),
     )
 }

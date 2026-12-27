@@ -10,7 +10,7 @@ anyhow = "1.0.104"
 data-store = { version = "0.1.0", path = "../data-store" }
 relational-core = { version = "0.1.0", path = "../relational-core" }
 odata = { version = "0.1.0", path = "../odata" }
-rusqlite = { version = "0.43", features = ["backup", "bundled"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled", "functions"] }
 serde_json = "1"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

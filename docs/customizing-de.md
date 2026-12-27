@@ -82,6 +82,25 @@ automatisch ausgeblendet.
 { "Atom": { "name": "industry", "side_effects": ["industry"] } }
 ```
 
+### Suchfeld (`$search`)
+
+Das Suchfeld über Listen und in Wertehilfe-Dialogen durchsucht ohne weitere Angabe alle eigenen
+Felder vom Typ `Edm.String`. `search_fields` an der Entität ändert das:
+
+```json
+{ "name": "Contact", "search_fields": ["name", "city"] }
+```
+
+* Eine leere Liste (`[]`) schaltet die Suche ab. Das Set wird dann als nicht durchsuchbar
+  annotiert, `$search` liefert den Status 400.
+* Erlaubt sind nur eigene `Edm.String`-Felder. Texte verknüpfter Entitäten werden nicht durchsucht.
+* Gesucht wird nach Teilstrings ohne Beachtung der Groß-/Kleinschreibung. Mehrere Wörter müssen
+  alle vorkommen, auch in verschiedenen Feldern.
+* Über die OData-Schnittstelle gibt es zusätzlich `"Phrasen"`, `AND`, `OR`, `NOT` und Klammern.
+* `before_read`-Hooks sehen den Suchtext unter `search` und die daraus gebildete Bedingung bereits
+  in `filter`. Eine Änderung an `search` wirkt nicht auf das Ergebnis.
+* Die Suche nutzt keinen Datenbankindex. Bei großen Tabellen `search_fields` knapp halten.
+
 ## 5. Object-Page-Abschnitte und Facetten
 
 Im `ui`-Block einer Entität:

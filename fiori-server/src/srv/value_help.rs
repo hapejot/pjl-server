@@ -203,6 +203,10 @@ impl Projection<'_> {
         &self.set_name
     }
 
+    pub(super) fn source(&self) -> &EntitySpec {
+        self.source
+    }
+
     pub(super) fn owner_side_effect(&self) -> Option<(&str, Annotation)> {
         if self.refresh_navigations.is_empty() {
             return None;

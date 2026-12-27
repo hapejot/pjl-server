@@ -421,6 +421,9 @@ fn load_dictionary(
     // machen (vor dem Schema, damit die Spalten dort stehen).
     ddic.apply_value_list_lookups()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Festwertliste: {e}", file.label))?;
+    // Erst jetzt: ein Feld mit Festwertliste ist kein Textfeld mehr.
+    ddic.validate_search_fields()
+        .map_err(|e| anyhow::anyhow!("'{}': ungueltige Suchfelder: {e}", file.label))?;
     info!(
         "dictionary '{}': {} entities, {} apps",
         file.label,

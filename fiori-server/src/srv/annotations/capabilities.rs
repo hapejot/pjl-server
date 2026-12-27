@@ -38,6 +38,16 @@ pub(crate) fn code_list_annotations(entity: &EntitySpec) -> Vec<String> {
     ]
 }
 
+/// Ohne diese Angabe gilt ein Set als durchsuchbar, und Fiori Elements zeigt das
+/// Suchfeld. Annotiert wird daher nur, wenn `$search` abgelehnt wird.
+pub(crate) fn search_restrictions(set_name: &str, entity: &EntitySpec) -> Option<String> {
+    entity.searchable_fields().is_empty().then(|| {
+        format!(
+            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Org.OData.Capabilities.V1.SearchRestrictions"><Record><PropertyValue Property="Searchable" Bool="false"/></Record></Annotation></Annotations>"##
+        )
+    })
+}
+
 pub(crate) fn capability_annotations_for_entity(
     ddic: &DataDictionary,
     entity: &EntitySpec,

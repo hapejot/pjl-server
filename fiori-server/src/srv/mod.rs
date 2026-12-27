@@ -10,6 +10,7 @@ use data_store::{DataRecord, DraftDataStore, EntityKey, StoreError};
 use odata::{
     path::{PathSegment, parse_odata_path},
     query::{BinOp, ExpandItem, Expr, ODataQuery, OrderByItem, SortDirection},
+    search::SearchExpr,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,7 +37,8 @@ pub(crate) use annotations::{
     line_item_annotations, object_page_sections,
 };
 pub(crate) use annotations::{
-    capability_annotations_for_entity, code_list_annotations, list_column_widths, target_key_of,
+    capability_annotations_for_entity, code_list_annotations, list_column_widths,
+    search_restrictions, target_key_of,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1541,6 +1543,28 @@ fn expand_designer_rows<'a>(
     })
 }
 
+/// Uebersetzt `$search` in eine zusaetzliche Filterbedingung. Die Stores kennen
+/// nur `$filter`; `query.search` bleibt fuer `before_read`-Hooks lesbar stehen.
+fn apply_search(spec: &EntitySpec, query: &ODataQuery) -> Result<ODataQuery, ODataError> {
+    let mut query = query.clone();
+    let Some(raw) = query.search.as_deref() else {
+        return Ok(query);
+    };
+    let search = SearchExpr::parse(raw)
+        .map_err(|e| ODataError::bad_request(format!("Invalid $search '{raw}': {e}")))?;
+    if let Some(search) = search {
+        let fields = spec.searchable_fields();
+        if fields.is_empty() {
+            return Err(ODataError::bad_request(format!(
+                "'{}' does not support $search",
+                spec.setname()
+            )));
+        }
+        query.filter = Some(and_filter(query.filter, search.to_filter(&fields)));
+    }
+    Ok(query)
+}
+
 async fn read_collection(
     state: &AppState,
     set: &str,
@@ -1552,6 +1576,7 @@ async fn read_collection(
         .cloned()
         .ok_or_else(|| ODataError::not_found(format!("Unknown entity set '{set}'")))?;
     validate_query(state, &spec, query)?;
+    let query = &apply_search(&spec, query)?;
     // Ein Aufruf: Hooks laufen einmal pro Request, Count beruecksichtigt Entfernungen.
     let (mut records, count) = state
         .store

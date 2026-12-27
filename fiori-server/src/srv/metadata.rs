@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{
     Annotations, EntitySet, EntityType, ODataError, app_entity_names,
-    capability_annotations_for_entity, code_list_annotations, value_help,
+    capability_annotations_for_entity, code_list_annotations, search_restrictions, value_help,
 };
 use crate::AppState;
 
@@ -71,9 +71,14 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
         for block in projection.annotations(&ddic, &[], &app_entities) {
             annotations.push(quick_xml::se::to_string(&block).unwrap());
         }
+        annotations.extend(search_restrictions(
+            projection.set_name(),
+            projection.source(),
+        ));
     }
     for x in ddic.active_entities() {
         annotations.extend(capability_annotations_for_entity(&ddic, x));
+        annotations.extend(search_restrictions(&x.setname(), x));
     }
     for x in ddic.active_entities() {
         annotations.extend(code_list_annotations(x));

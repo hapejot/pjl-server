@@ -61,6 +61,12 @@ fn selected_names<'a>(
     Ok(Some(names))
 }
 
+/// Prueft `$select` beim Lesen eines einzelnen Satzes. Gekuerzt wird erst die
+/// Antwort: Hooks und Navigation brauchen den vollstaendigen Satz.
+pub fn validate_select(set: &EntitySet, query: &ODataQuery) -> Result<(), StoreError> {
+    selected_names(set, query).map(|_| ())
+}
+
 /// Tabellenspalten fuer `$select` in der Hauptliste, ohne Navigationen. Leer =
 /// alle Spalten. Schluessel und Draft-Verwaltung ergaenzt der Store.
 pub fn select_columns(set: &EntitySet, query: &ODataQuery) -> Result<Vec<String>, StoreError> {

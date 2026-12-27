@@ -1065,6 +1065,7 @@ impl DataStore for RelationalStore {
     ) -> Result<DataRecord, StoreError> {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
+        data_store::query::validate_select(set, query)?;
         let conn = self.conn.lock().expect("connection lock");
         let mut rows = [self.load_one(&conn, set, key)?];
         self.expand_rows(&conn, set, &mut rows, query, true)?;

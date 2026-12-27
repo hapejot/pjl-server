@@ -304,6 +304,11 @@ async fn select_returns_only_existing_fields() {
         select(&["Status", "GibtsNicht"], None).await,
         Err(data_store::StoreError::PropertyNotFound(_))
     ));
+    let unknown = ODataQuery::new().select("GibtsNicht");
+    assert!(matches!(
+        store.read_entity(ORDERS, &active(1), &unknown).await,
+        Err(data_store::StoreError::PropertyNotFound(_))
+    ));
 }
 
 // ---------------------------------------------------------------------------

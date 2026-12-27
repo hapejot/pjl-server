@@ -1152,6 +1152,7 @@ impl DataStore for PostgresStore {
     ) -> Result<DataRecord, StoreError> {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
+        data_store::query::validate_select(set, query)?;
         let client = conn!(self);
         let mut rows = [self.load_one(&client, set, key).await?];
         self.expand_rows(&client, set, &mut rows, query, true)

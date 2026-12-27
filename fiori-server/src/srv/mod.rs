@@ -994,6 +994,7 @@ fn materialize(
         ))),
         (Cursor::Entity { spec, record, .. }, None) => {
             let mut value = entity_json(state, &spec, json!(record));
+            project_entity(&spec, &mut value, query);
             touch_selected_fields(&state.ddic(), &spec, &mut value, query);
             value["@odata.context"] = json!(format!("{context}/$entity"));
             Ok(GetResult::Json(value))
@@ -1395,6 +1396,29 @@ fn entity_key(spec: &EntitySpec, segment: &PathSegment) -> Result<EntityKey, ODa
     ))
 }
 
+/// `$select` beim Lesen eines einzelnen Satzes. Schluessel und Draft-Eigenschaften
+/// bleiben wie in der Liste immer stehen.
+fn project_entity(spec: &EntitySpec, value: &mut Value, query: &ODataQuery) {
+    if query.select.is_empty() || query.select.iter().any(|s| s.trim() == "*") {
+        return;
+    }
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    object.retain(|name, _| {
+        // `nav@odata.count` gehoert zu `nav`.
+        let name = name.split('@').next().unwrap_or(name);
+        name == "ID"
+            || spec.primary_key() == Some(name)
+            || DRAFT_PROPERTIES.contains(&name)
+            || query
+                .select
+                .iter()
+                .any(|s| s.split('/').next().is_some_and(|s| s.trim() == name))
+            || query.expand.iter().any(|e| e.navigation_property == name)
+    });
+}
+
 fn touch_selected_fields(
     ddic: &DataDictionary,
     spec: &EntitySpec,
@@ -1402,12 +1426,12 @@ fn touch_selected_fields(
     query: &ODataQuery,
 ) {
     for field in query.select.iter() {
-        if field == "*"
-            || query
-                .expand
-                .iter()
-                .any(|item| item.navigation_property == *field)
-        {
+        let field = field.split('/').next().unwrap_or(field).trim();
+        // Navigationen stehen nur mit `$expand` in der Antwort.
+        let is_navigation = spec
+            .fields()
+            .any(|f| matches!(f, FieldSpec::Lookup { name, .. } if name == field));
+        if field == "*" || is_navigation || DRAFT_PROPERTIES.contains(&field) {
             continue;
         }
         if value[field].is_null() {

@@ -63,14 +63,87 @@ fn link_atoms_become_clickable_fields() {
 }
 
 #[test]
-fn entity_annotations_do_not_add_header_info() {
-    let e = active_video(vec![]);
+fn header_info_uses_display_names_and_title_field() {
+    let mut e = active_video(vec![]);
+    e.set_type_name(Some("Film".into()));
+    e.set_title_field(Some("title".into()));
     let anns = Annotations::from_entity(&DataDictionary::new(), &e, &[], &[]);
     let main = anns.iter().find(|a| a.target == "Service.Video").unwrap();
+    let header = main
+        .annotations
+        .iter()
+        .find(|a| a.term == "UI.HeaderInfo")
+        .unwrap();
+    let header = serde_json::to_string(header).unwrap();
+    assert!(header.contains("\"Film\""), "{header}");
+    assert!(header.contains("\"Videos\""), "{header}");
+    assert!(header.contains("\"title\""), "{header}");
+    assert!(!header.contains("\"name\""), "{header}");
+}
+
+/// Rechnung mit `customer`; `title` ist das Titelfeld des Kunden.
+fn invoice_ddic(customer: serde_json::Value) -> DataDictionary {
+    let text = |name: &str| serde_json::json!({"Atom": {"name": name, "label": name, "edm_type": "Edm.String"}});
+    let mut ddic: DataDictionary = serde_json::from_value(serde_json::json!({
+        "packages": [{"name": "test"}],
+        "entities": [
+            {"name": "Invoice", "package": "test", "type_name_plural": "Invoices",
+             "title_field": "number", "fields": [text("name"), text("number")],
+             "list_views": [{"name": "default", "columns": [
+                {"field": "number", "width": "10rem"}, {"field": "customer", "width": "20rem"}]}]},
+            customer
+        ],
+        "relationships": [{"name": "ic", "package": "test", "one": "Customer",
+            "one_field": "_Invoices", "many": "Invoice", "many_property": "customer"}],
+        "apps": [{"name": "invoices", "title": "Invoices", "main_entity": "Invoice",
+                  "package": {"name": "test"}}]
+    }))
+    .unwrap();
+    ddic.validate_title_fields().unwrap();
+    ddic.activate();
+    ddic
+}
+
+fn invoice_annotations(ddic: &DataDictionary) -> String {
+    let invoice = ddic.active_entity("Invoice").unwrap();
+    serde_json::to_string(&Annotations::from_entity(
+        ddic,
+        invoice,
+        &[],
+        &["Invoice".to_string()],
+    ))
+    .unwrap()
+}
+
+#[test]
+fn title_field_replaces_name_in_texts_value_help_and_links() {
+    let ddic = invoice_ddic(serde_json::json!({
+        "name": "Customer", "package": "test", "type_name_plural": "Customers",
+        "title_field": "company",
+        "fields": [{"Atom": {"name": "company", "label": "Firma", "edm_type": "Edm.String"}}]
+    }));
+    let json = invoice_annotations(&ddic);
+    assert!(json.contains("\"customer/company\""), "{json}");
+    assert!(json.contains("\"company\""), "Wertehilfe: {json}");
+    assert!(!json.contains("customer/name"), "{json}");
+    let widths = list_column_widths(&ddic, "Invoice").unwrap().to_string();
     assert!(
-        main.annotations.iter().all(|a| a.term != "UI.HeaderInfo"),
-        "Object Page header info is not generated"
+        widths.contains("DataFieldWithIntentBasedNavigation::number::Invoice::Detail"),
+        "{widths}"
     );
+    assert!(widths.contains("DataField::customer::company"), "{widths}");
+}
+
+#[test]
+fn lookup_target_without_title_shows_the_key() {
+    let ddic = invoice_ddic(serde_json::json!({
+        "name": "Customer", "package": "test", "type_name_plural": "Customers",
+        "fields": [{"Atom": {"name": "company", "label": "Firma", "edm_type": "Edm.String"}}]
+    }));
+    let json = invoice_annotations(&ddic);
+    assert!(!json.contains("customer/"), "{json}");
+    let widths = list_column_widths(&ddic, "Invoice").unwrap().to_string();
+    assert!(widths.contains("DataField::customer_ID"), "{widths}");
 }
 
 #[test]
@@ -434,4 +507,21 @@ fn views_settings_only_with_more_than_one_view() {
         paths[1]["annotationPath"],
         "com.sap.vocabularies.UI.v1.PresentationVariant#review"
     );
+}
+
+#[test]
+fn designer_relation_page_starts_with_both_entities_and_shows_every_field() {
+    let mut ddic = DataDictionary::new();
+    ddic.activate();
+    let relation = ddic.active_entity("Relation").unwrap();
+    let fields = relation.facet("General").unwrap().fields();
+    assert_eq!(fields[..2], ["one", "many"]);
+    // Eine feste Liste blendet nicht genannte Felder aus.
+    for field in relation.fields() {
+        assert!(
+            fields.iter().any(|name| name == field.name()),
+            "{} fehlt",
+            field.name()
+        );
+    }
 }

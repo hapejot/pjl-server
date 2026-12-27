@@ -268,11 +268,11 @@ Die vollständigen Sets und ihre Abbildung in `ddic.json` stehen in Abschnitt 2a
 
 Das Designer-Metamodell enthält zusätzlich `title` und `description`. Der aktuelle `DdicStore` übernimmt beim Schreiben jedoch nur `name`; Änderungen an diesen beiden Feldern werden nicht ins Dictionary zurückgeschrieben.
 
-**EntitySet**: `name`, `plural`, `type_name`, `draft_enabled`, `audited`, `package_ID`. Im Dictionary entspricht `plural` dem `type_name_plural`.
+**EntitySet**: `name`, `plural`, `type_name`, `title_field`, `draft_enabled`, `audited`, `package_ID`. Im Dictionary entspricht `plural` dem `type_name_plural`.
 
 **FieldSet**: `entity_ID`, `name`, `label`, `kind` (`Atom` oder `Measure`), `type` (EDM-Typ), `package`, `max_length`, `precision`, `scale`, `computed`, `immutable`, `multiline`, `link`, `display_format` sowie Wertehilfe-Einstellungen. Side Effects und `EntityRef`-Filter werden in Kind-Sets gespeichert.
 
-**RelationSet**: `name`, `one_ID`, `many_ID`, `source_field`, `target_field`, `owned`, `package`, `one_label`, `many_label`.
+**RelationSet**: `name`, `one_ID`, `many_ID`, `source_field`, `target_field`, `owned`, `package`, `one_label`, `many_label`. Bleiben die Navigationsnamen leer, setzt der Designer sie beim Speichern: `source_field` (`one_field`) auf `_<Many-Entität>`, z. B. `_Address`, und `target_field` (`many_property`) auf die One-Entität in Kleinschreibung mit Unterstrichen, z. B. `account`. Ist der Name schon vergeben, folgt eine Nummer (`account_2`). In `ddic.json` sind beide Angaben Pflicht; fehlen sie, startet der Server mit einer Fehlermeldung nicht.
 
 **AppSet**: `name`, `title`, `subtitle`, `icon`, `main_entity_ID`, `package_ID`. Die Apps erscheinen als Kacheln im Launchpad (`flp.rs`, Route `/flp/`); Icons haben das Format `sap-icon://...`.
 
@@ -282,7 +282,7 @@ Das Designer-Metamodell enthält zusätzlich `title` und `description`. Der aktu
 
 `FieldSet.value_list_ID` ordnet ein Atom einer Festwertliste zu. Weitere UI-, Listen-, Seed- und Komponenten-Sets sind in der Tabelle in Abschnitt 2a aufgeführt.
 
-Der frühere Hook `EntityDefaultsHook`, der beim Anlegen einer Entität `name` und `title` erzeugte, ist entfernt. Felder werden nur noch explizit angelegt.
+Der frühere Hook `EntityDefaultsHook`, der beim Anlegen einer Entität `name` und `title` erzeugte, ist entfernt. Beim Anlegen einer Entität erzeugt der `DdicStore` nur noch das Feld `name` (Standard-Titelfeld). Es lässt sich löschen und wird nicht erneut angelegt.
 
 ## Anhang C: Dictionary-Eigenschaften
 
@@ -293,6 +293,7 @@ Die hier genannten Entitäts- und UI-Eigenschaften werden über die in Abschnitt
 - `fields`: Liste von `FieldSpec`
 - `list_views`: Liste von `ListView` (Designer oder `ddic.json`)
 - `filter_defaults`, `selection_fields`, `facets`, `seed`
+- `title_field`: eigenes Feld vom Typ `Edm.String` mit der menschenlesbaren Bezeichnung eines Datensatzes. Ohne Angabe gilt `name`, falls vorhanden, siehe `docs/customizing-de.md`
 - `search_fields`: Felder, die das Suchfeld (`$search`) durchsucht, siehe `docs/customizing-de.md`. Kein eigenes Designer-Set; der Wert bleibt beim Speichern erhalten
 
 **FieldSpec**
@@ -359,7 +360,7 @@ Mitglieder als Auswahlquelle eines Projekt-Lookups:
 }
 ```
 
-`key_property` und Filterziele dürfen einwertige Lookups sein; der Server löst sie auf ihre Fremdschlüssel-Properties auf. Die Quellen-Entity benötigt ein String-Feld `name`; der Schlüsseltyp und die Typen der Filter müssen zu den jeweiligen lokalen Properties passen. Bei `use_local_draft` müssen beide Entities Drafts unterstützen; das ist insbesondere für eine Komposition wie die Projektmitglieder geeignet.
+`key_property` und Filterziele dürfen einwertige Lookups sein; der Server löst sie auf ihre Fremdschlüssel-Properties auf. Die Quellen-Entity benötigt ein Titelfeld (`title_field` oder ein String-Feld `name`); der Schlüsseltyp und die Typen der Filter müssen zu den jeweiligen lokalen Properties passen. Bei `use_local_draft` müssen beide Entities Drafts unterstützen; das ist insbesondere für eine Komposition wie die Projektmitglieder geeignet.
 
 Der Server stellt für die Wertehilfe eine schreibgeschützte Sicht bereit und verlangt alle konfigurierten Kontextfilter. Einträge ohne Schlüsselwert werden ausgeblendet. Bei einer passenden Komposition wird die Wertehilfe nach Änderungen an den Kindern automatisch aktualisiert. Ohne `use_local_draft` werden bei Draft-fähigen Quellen aktive Einträge verwendet. Die Einschränkung gilt für die Wertehilfe, nicht als serverseitige Validierung direkter Schreibzugriffe.
 

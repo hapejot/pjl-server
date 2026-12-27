@@ -168,14 +168,14 @@ async fn designer_has_no_draft_metadata_and_persists_direct_crud() {
     )
     .await;
     assert_eq!(initial_fields["value"].as_array().unwrap().len(), 1);
-    assert_eq!(initial_fields["value"][0]["name"], "Name");
+    assert_eq!(initial_fields["value"][0]["name"], "name");
     assert_eq!(initial_fields["value"][0]["type"], "Edm.String");
     assert_no_drafts(&initial_fields);
     let field = json_request(
         &state,
         Method::POST,
         &format!("/EntitySet({id})/_Fields"),
-        json!({"name":"name","label":"Name","type":"Edm.String"}),
+        json!({"name":"code","label":"Code","type":"Edm.String"}),
         StatusCode::CREATED,
     )
     .await;
@@ -233,7 +233,7 @@ async fn designer_has_no_draft_metadata_and_persists_direct_crud() {
     assert_eq!(
         saved_fields
             .iter()
-            .filter(|field| field.get("name") == Some(json!("Name")))
+            .filter(|field| field.get("name") == Some(json!("name")))
             .count(),
         1
     );

@@ -44,9 +44,9 @@ fn search_is_resolved_to_sets_columns_and_filters() {
     let plans = plans(|_| {}).unwrap();
     let expected = json!({
         "entity": "Contact", "key": "Topics", "label": "Themen",
-        "set": "ContactSet", "idField": "ID", "idText": false, "draft": true,
+        "set": "ContactSet", "idField": "ID", "title": "name", "idText": false, "draft": true,
         "via": "_Links", "linkSet": "LinkSet", "linkDraft": true,
-        "back": "person", "backId": "person_ID", "to": "topic", "toId": "topic_ID", "toText": true,
+        "back": "person", "backId": "person_ID", "to": "topic", "toId": "topic_ID", "toTitle": "name", "toText": true,
         "filter": ["deleted eq null", "(name ne 'O''X' or name eq null)"],
         "linkFilter": ["person/deleted eq null", "(person/name ne 'O''X' or person/name eq null)",
                        "(topic/visible ne false or topic/visible eq null)"],

@@ -6,7 +6,7 @@
 //!
 //! Regeln:
 //! - `draft_enabled`: ueberschreibt den Draft-Modus der Entity.
-//! - `type_name_plural`, `package`: ueberschreiben die Basis.
+//! - `type_name_plural`, `title_field`, `package`: ueberschreiben die Basis.
 //! - `list_views`: je Ansicht per `name`. Gleichnamige ersetzen die Basis,
 //!   unbekannte werden angehaengt.
 //! - `facets`: Object-Page-Abschnitte je Schluessel (siehe `FacetSpec`).
@@ -44,6 +44,8 @@ pub struct OverlayEntity {
     pub type_name: Option<String>,
     #[serde(default)]
     pub type_name_plural: Option<String>,
+    #[serde(default)]
+    pub title_field: Option<String>,
     #[serde(default)]
     pub list_views: Vec<ListView>,
     #[serde(default)]
@@ -101,6 +103,9 @@ pub fn apply(base: DataDictionary, overlay: &Overlay) -> anyhow::Result<DataDict
         }
         if let Some(plural) = &oe.type_name_plural {
             obj["type_name_plural"] = json!(plural);
+        }
+        if let Some(title) = &oe.title_field {
+            obj["title_field"] = json!(title);
         }
 
         if !oe.list_views.is_empty() {

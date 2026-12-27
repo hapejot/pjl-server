@@ -7,6 +7,13 @@ use super::{
 };
 use spec::{EntitySpec, FieldSpec, MeasureKind, data_dictionary::DataDictionary};
 
+/// `Common.Text`: zeigt statt des Werts nur den Text unter `path`.
+fn text_only(path: impl Into<String>) -> Annotation {
+    Annotation::new("Common.Text").path(path).annotation(
+        Annotation::new("UI.TextArrangement").enum_member("UI.TextArrangementType/TextOnly"),
+    )
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename = "Annotations")]
 pub struct Annotations {
@@ -31,6 +38,18 @@ impl Annotations {
             annotations: Vec::new(),
         };
 
+        let mut header = Record::new("UI.HeaderInfoType")
+            .add(PropertyValue::new("TypeName").string(x.type_name()))
+            .add(PropertyValue::new("TypeNamePlural").string(x.type_name_plural()));
+        if let Some(title) = x.title_field() {
+            header =
+                header.add(PropertyValue::new("Title").record(
+                    Record::new("UI.DataField").add(PropertyValue::new("Value").path(title)),
+                ));
+        }
+        main_annotations
+            .annotations
+            .push(Annotation::new("UI.HeaderInfo").record(header));
         main_annotations
             .annotations
             .extend(line_item_annotations(ddic, x, app_entities));
@@ -237,14 +256,10 @@ impl Annotations {
                     }
                     let name = ddic.fk_column(entity, name);
                     target = format!("Service.{}/{}", entity_name, name);
-                    annotations.push(
-                        Annotation::new("Common.Text")
-                            .path(format!("{}/name", f.name()))
-                            .annotation(
-                                Annotation::new("UI.TextArrangement")
-                                    .enum_member("UI.TextArrangementType/TextOnly"),
-                            ),
-                    );
+                    // Ohne Titelfeld am Ziel bleibt der Schluessel sichtbar.
+                    if let Some(path) = ddic.title_path(entity, f.name()) {
+                        annotations.push(text_only(path));
+                    }
 
                     let relationship = ddic.relationships().find(|relationship| {
                         relationship.many_opt() == Some(entity_name)
@@ -306,10 +321,12 @@ impl Annotations {
                             });
                         }
                     }
-                    parameters = parameters.add_record(
-                        Record::new("Common.ValueListParameterDisplayOnly")
-                            .add(PropertyValue::new("ValueListProperty").string("name")),
-                    );
+                    if let Some(title) = ddic.title_field_of(value_list_entity) {
+                        parameters = parameters.add_record(
+                            Record::new("Common.ValueListParameterDisplayOnly")
+                                .add(PropertyValue::new("ValueListProperty").string(title)),
+                        );
+                    }
                     // Bei einer Projektion stehen die Texte an der Navigation (z. B.
                     // `contact/name`); `$search` faende sie nicht.
                     let search_supported = value_list_source.is_none()
@@ -346,12 +363,9 @@ impl Annotations {
                     annotations.extend(annotations_for_atom_value_list(ddic, name, value_list));
                 }
                 if name == "ID" {
-                    annotations.push(
-                        Annotation::new("Common.Text").path("name").annotation(
-                            Annotation::new("UI.TextArrangement")
-                                .enum_member("UI.TextArrangementType/TextOnly"),
-                        ),
-                    );
+                    if let Some(title) = ddic.title_field_of(entity_name) {
+                        annotations.push(text_only(title));
+                    }
                 }
             }
             FieldSpec::Measure {

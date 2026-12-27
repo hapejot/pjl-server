@@ -613,6 +613,11 @@ pub struct EntitySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) search_fields: Option<Vec<String>>,
 
+    /// Feld mit der menschenlesbaren Bezeichnung eines Datensatzes, ein eigenes
+    /// `Edm.String`-Atom. Fehlt die Angabe, gilt `name` (siehe [`EntitySpec::title_field`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title_field: Option<String>,
+
     /// Felder, die als schreibgeschuetzte DataPoints im Object-Page-Kopf angezeigt werden.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) data_points: Vec<String>,
@@ -637,6 +642,9 @@ pub struct EntitySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) primary_key: Option<String>,
 }
+
+/// Titelfeld einer Entitaet ohne eigene Angabe.
+pub const DEFAULT_TITLE_FIELD: &str = "name";
 
 fn default_true() -> bool {
     true
@@ -1208,6 +1216,11 @@ impl EntitySpec {
         self.search_fields = fields;
     }
 
+    /// Legt das Titelfeld fest (`None` = `name`, falls vorhanden).
+    pub fn set_title_field(&mut self, field: Option<String>) {
+        self.title_field = field;
+    }
+
     /// Ersetzt die als DataPoints im Object-Page-Kopf angezeigten Felder.
     pub fn set_data_points(&mut self, fields: Vec<String>) {
         self.data_points = fields;
@@ -1274,6 +1287,7 @@ impl EntitySpec {
             filter_defaults: BTreeMap::new(),
             selection_fields: vec![],
             search_fields: None,
+            title_field: None,
             data_points: vec![],
             facets: vec![],
             audited: true,
@@ -1367,6 +1381,18 @@ impl EntitySpec {
         }
     }
 
+    /// Titelfeld: das Feld mit der menschenlesbaren Bezeichnung eines Datensatzes.
+    /// Ohne Angabe das Atom `name`; `None`, wenn es auch das nicht gibt.
+    pub fn title_field(&self) -> Option<&str> {
+        self.title_field.as_deref().or_else(|| {
+            matches!(
+                self.field_by_name(DEFAULT_TITLE_FIELD),
+                Some(FieldSpec::Atom { .. })
+            )
+            .then_some(DEFAULT_TITLE_FIELD)
+        })
+    }
+
     /// Felder, die als DataPoints im Object-Page-Kopf angezeigt werden.
     pub fn data_points(&self) -> &[String] {
         &self.data_points
@@ -1418,12 +1444,14 @@ impl EntitySpec {
 
 impl FieldSpec {
     /// `true` fuer eigene Felder vom Typ `Edm.String`.
-    pub(crate) fn is_text_atom(&self) -> bool {
+    pub fn is_text_atom(&self) -> bool {
         matches!(self, FieldSpec::Atom { edm_type, .. } if edm_type == "Edm.String")
     }
 }
 
 #[cfg(test)]
 mod search_field_tests;
+#[cfg(test)]
+mod title_field_tests;
 #[cfg(test)]
 mod ui_block_tests;

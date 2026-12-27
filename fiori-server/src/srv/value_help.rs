@@ -20,6 +20,7 @@ pub(super) struct Projection<'a> {
     relationship: &'a Relationship,
     owner: &'a EntitySpec,
     source: &'a EntitySpec,
+    title_field: &'a str,
     set_name: String,
     type_name: String,
     key_property: String,
@@ -101,15 +102,19 @@ pub(super) fn projections(ddic: &DataDictionary) -> Result<Vec<Projection<'_>>, 
                 "'{owner_name}.{property}' ist kein Lookup auf '{target_name}'"
             )));
         }
-        if !matches!(
-            source.field_by_name("name"),
-            Some(FieldSpec::Atom { edm_type, .. }) if edm_type == "Edm.String"
-        ) {
-            return Err(error(format!(
-                "'{}' benoetigt eine String-Property 'name'",
-                source.name()
-            )));
-        }
+        let title_field = source
+            .title_field()
+            .filter(|title| {
+                source
+                    .field_by_name(title)
+                    .is_some_and(FieldSpec::is_text_atom)
+            })
+            .ok_or_else(|| {
+                error(format!(
+                    "'{}' benoetigt title_field oder eine String-Property 'name'",
+                    source.name()
+                ))
+            })?;
         if source_config.use_local_draft() && !(owner.draft_enabled() && source.draft_enabled()) {
             return Err(error(
                 "'use_local_draft' erfordert Draft-Unterstuetzung auf beiden Entities".into(),
@@ -188,6 +193,7 @@ pub(super) fn projections(ddic: &DataDictionary) -> Result<Vec<Projection<'_>>, 
             relationship,
             owner,
             source,
+            title_field,
             set_name,
             type_name,
             key_property,
@@ -281,7 +287,10 @@ impl Projection<'_> {
                         PropertyValue::new("SortOrder").collection(
                             Collection::new().add_record(
                                 Record::new("Common.SortOrderType")
-                                    .add(PropertyValue::new("Property").property_path("name"))
+                                    .add(
+                                        PropertyValue::new("Property")
+                                            .property_path(self.title_field),
+                                    )
                                     .add(PropertyValue::new("Descending").boolean(false)),
                             ),
                         ),
@@ -293,11 +302,14 @@ impl Projection<'_> {
         for field in self.source.fields() {
             if let FieldSpec::Lookup {
                 name,
+                entity,
                 collection: false,
                 ..
             } = field
             {
-                non_sortable = non_sortable.add_property_path(format!("{name}/name"));
+                if let Some(path) = ddic.title_path(entity, name) {
+                    non_sortable = non_sortable.add_property_path(path);
+                }
             }
         }
         annotations.push(Annotations {

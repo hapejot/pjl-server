@@ -176,8 +176,9 @@ Die Oberfläche besteht aus drei Schichten, die alle aus dem DDIC generiert werd
 
 | Annotation | Quelle / Inhalt |
 |---|---|
+| `UI.HeaderInfo` | `type_name`, `type_name_plural` und als Titel das `title_field` (Standard `name`) |
 | `UI.DataPoint` / `UI.HeaderFacets` | `data_points` im Runtime-Overlay; schreibgeschützte Werte im Object-Page-Kopf, Felder bleiben im Formular editierbar |
-| `UI.LineItem` | Spalten aus `list_views`; ohne Ansichten eine Fallback-Spalte (bevorzugt `name`) |
+| `UI.LineItem` | Spalten aus `list_views`; ohne Ansichten eine Fallback-Spalte (bevorzugt das Titelfeld) |
 | `UI.PresentationVariant` | je Listenansicht, verweist auf deren `UI.LineItem` |
 | `UI.Facets` / `UI.FieldGroup` | Object-Page-Abschnitte und Feldgruppen aus DDIC und Overlay |
 | `UI.SelectionFields` | nur, wenn `selection_fields` konfiguriert sind; Lookups werden auf ihre Fremdschlüssel-Property abgebildet |
@@ -236,7 +237,7 @@ Die Spalten der Liste sind explizit und benannt an der Entität definiert:
 * `default` ist die Standardansicht (unqualifiziertes `UI.LineItem`). Jede weitere Ansicht
   erzeugt `UI.LineItem#<name>` und `UI.PresentationVariant#<name>`.
 * Mehr als eine Ansicht: ListReport zeigt eine View-Leiste (`options.settings.views.paths`).
-* Ohne Ansichten wird `name` verwendet, sofern es darstellbar ist; andernfalls das erste darstellbare Atom- oder einwertige Lookup-Feld.
+* Ohne Ansichten wird das Titelfeld (`title_field`, sonst `name`) verwendet; andernfalls das erste darstellbare Atom- oder einwertige Lookup-Feld.
 * Validierung: `DataDictionary::validate_list_views()`, beim Laden von `ddic.json` im
   Runtime-Server (nach Anwendung des Overlays).
 * Pflege für den Video-Store direkt in `ddic.json`, nicht in `map.rs`.
@@ -256,7 +257,7 @@ Anpassungen einlesen:
   die Runtime neu gestartet werden.
 * Format: `{"entities": [{ "name": ... }]}`. Die Entität wird über `name` gefunden.
 * Regeln (Merge in `fiori-server/src/overlay.rs`):
-  * `package`, `type_name_plural`: überschreiben die Basis.
+  * `package`, `type_name_plural`, `title_field`: überschreiben die Basis.
   * `list_views`: je Ansicht per `name`. Gleichnamige ersetzen die Basis, neue werden angehängt.
   * `facets`: Object-Page-Abschnitte, identifiziert über `facet`. Felder: `view`, `title`, `fields`.
     * `General`: Feldabschnitt `Main`. Mit `fields` nur diese Felder, sonst alle Felder. Erlaubt: `title`, `fields`.

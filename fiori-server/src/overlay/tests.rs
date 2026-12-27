@@ -214,9 +214,15 @@ fn selection_field_must_be_atom() {
 
 #[test]
 fn scalars_override_the_base() {
-    let overlay = parse(r#"{"entities":[{"name":"Video","type_name_plural":"Filme"}]}"#).unwrap();
+    let overlay =
+        parse(r#"{"entities":[{"name":"Video","type_name_plural":"Filme","title_field":"name"}]}"#)
+            .unwrap();
     let d = apply(base(), &overlay).unwrap();
     assert_eq!(video(&d).type_name_plural(), "Filme");
+    assert_eq!(
+        serde_json::to_value(video(&d)).unwrap()["title_field"],
+        "name"
+    );
 }
 
 #[test]

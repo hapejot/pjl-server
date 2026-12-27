@@ -7,6 +7,7 @@ use data_store::DraftDataStore;
 use file_repo::{FileRepository, Limits};
 use javaproperties::Properties;
 use spec::data_dictionary::DataDictionary;
+use spec::entity_spec::DEFAULT_TITLE_FIELD;
 
 pub mod auth;
 pub mod batch;
@@ -168,7 +169,14 @@ impl AppState {
                 let value = f.label().to_string();
                 map.insert(key, value);
             }
-            map.insert(format!("{}.name", e.name()), e.type_name().to_string());
+            // Die Titelspalte `name` traegt den Anzeigenamen der Entitaet. Mit anderem
+            // Titelfeld ist `name` ein gewoehnliches Feld und behaelt seine Beschriftung.
+            if e.title_field().is_none_or(|title| title == DEFAULT_TITLE_FIELD) {
+                map.insert(
+                    format!("{}.{DEFAULT_TITLE_FIELD}", e.name()),
+                    e.type_name().to_string(),
+                );
+            }
         }
         for app in self.ddic().apps() {
             map.insert(format!("app.{}.title", app.name()), app.title().to_string());

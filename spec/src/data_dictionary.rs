@@ -1,10 +1,11 @@
 mod facet_search;
 pub use facet_search::FacetSearchPlan;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::entity_spec::{DEFAULT_TITLE_FIELD, FacetSpec};
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{AtomValueList, EntitySpec, FieldSpec, Relationship, app::App, package::Package};
 use tracing::*;
@@ -86,6 +87,7 @@ impl DataDictionary {
             .field(FieldSpec::bool_field("draft_enabled", "Draft Enabled"))
             .field(FieldSpec::atom("plural", "Plural", "Edm.String"))
             .field(FieldSpec::atom("type_name", "Singular Label", "Edm.String"))
+            .field(FieldSpec::atom("title_field", "Title Field", "Edm.String"))
             .field(FieldSpec::bool_field("audited", "Audited"));
 
         let field_ent = EntitySpec::new("Field", core.name(), "Fields")
@@ -159,7 +161,7 @@ impl DataDictionary {
         })
         .collect::<Vec<_>>();
 
-        let relation_ent = EntitySpec::new("Relation", core.name(), "Relations")
+        let mut relation_ent = EntitySpec::new("Relation", core.name(), "Relations")
             .field(FieldSpec::atom("name", "Name", "Edm.String"))
             .field(FieldSpec::bool_field("owned", "Owned"))
             .field(FieldSpec::atom(
@@ -179,6 +181,25 @@ impl DataDictionary {
                 "Edm.String",
             ))
             .field(FieldSpec::atom("many_label", "Single Label", "Edm.String"));
+        // Die beiden Entitaeten zuerst: als Navigationen stuenden sie sonst am Ende.
+        relation_ent.add_facet(FacetSpec::new(
+            "General",
+            None,
+            None,
+            [
+                "one",
+                "many",
+                "name",
+                "owned",
+                "source_field",
+                "target_field",
+                "package",
+                "one_label",
+                "many_label",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ));
 
         // `name` ist Titel und Listenspalte (Annotationen verweisen darauf); es traegt den Code.
         let value_ent = EntitySpec::new("Value", core.name(), "Values")
@@ -725,6 +746,90 @@ impl DataDictionary {
         Ok(())
     }
 
+    /// Titelfeld der aktiven Entitaet `entity`. Fuer unbekannte Entitaeten gilt der Standard.
+    pub fn title_field_of(&self, entity: &str) -> Option<&str> {
+        match self.active_entity(entity) {
+            Some(entity) => entity.title_field(),
+            None => Some(DEFAULT_TITLE_FIELD),
+        }
+    }
+
+    /// Pfad zur Bezeichnung hinter der einwertigen Navigation `field` auf `target`.
+    /// `None`, wenn das Ziel kein Titelfeld hat.
+    pub fn title_path(&self, target: &str, field: &str) -> Option<String> {
+        self.title_field_of(target)
+            .map(|title| format!("{field}/{title}"))
+    }
+
+    /// Beziehungen pruefen: beide Entitaeten und beide Navigationsnamen muessen gesetzt sein.
+    /// Die uebrigen Methoden setzen das voraus.
+    pub fn validate_relationships(&self) -> Result<(), String> {
+        for relationship in &self.relationships {
+            let missing: Vec<&str> = [
+                ("one", relationship.one_opt()),
+                (
+                    "one_field (Designer: List Reference)",
+                    relationship.one_field_opt(),
+                ),
+                ("many", relationship.many_opt()),
+                (
+                    "many_property (Designer: Single Field)",
+                    relationship.many_property_opt(),
+                ),
+            ]
+            .into_iter()
+            .filter(|(_, value)| value.is_none_or(|value| value.trim().is_empty()))
+            .map(|(key, _)| key)
+            .collect();
+            if !missing.is_empty() {
+                return Err(format!(
+                    "Beziehung '{}': Angabe fehlt: {}",
+                    relationship.name(),
+                    missing.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `title_field` pruefen: nur eigene Felder vom Typ `Edm.String`. Lookup-Ziele ohne
+    /// Titelfeld sind zulaessig, die Oberflaeche zeigt dann den Schluessel; sie werden protokolliert.
+    pub fn validate_title_fields(&self) -> Result<(), String> {
+        for entity in &self.entities {
+            let Some(name) = entity.title_field.as_deref() else {
+                continue;
+            };
+            if !entity
+                .field_by_name(name)
+                .is_some_and(FieldSpec::is_text_atom)
+            {
+                return Err(format!(
+                    "{}.title_field: '{name}' ist kein Feld vom Typ Edm.String",
+                    entity.name()
+                ));
+            }
+        }
+        for name in self.lookup_targets_without_title() {
+            warn!(
+                "{name}: Lookup-Ziel ohne title_field und ohne Feld 'name', angezeigt wird der Schluessel"
+            );
+        }
+        Ok(())
+    }
+
+    /// Ziele einwertiger Navigationen, die kein Titelfeld haben.
+    fn lookup_targets_without_title(&self) -> BTreeSet<&str> {
+        self.relationships()
+            .filter(|r| r.many_property_opt().is_some())
+            .filter_map(|r| r.one_opt())
+            .filter(|one| {
+                self.entities
+                    .iter()
+                    .any(|e| e.name() == *one && e.title_field().is_none())
+            })
+            .collect()
+    }
+
     /// `search_fields` pruefen: nur eigene Felder vom Typ `Edm.String`.
     pub fn validate_search_fields(&self) -> Result<(), String> {
         for entity in &self.entities {
@@ -1212,7 +1317,7 @@ impl DataDictionary {
     ///
     /// Regeln: Ansichtsnamen eindeutig pro Entitaet, ohne `#` und Leerzeichen;
     /// mindestens eine Spalte; keine doppelten Spalten; jede Spalte ist ein
-    /// Atom oder eine einwertige Navigation, deren Ziel ein Feld `name` hat.
+    /// Atom oder eine einwertige Navigation, deren Ziel ein Titelfeld hat.
     /// Sammelnavigationen sind als Spalte nicht zulaessig.
     pub fn validate_list_views(&self) -> Result<(), String> {
         info!("validiere ListViews");
@@ -1311,13 +1416,15 @@ fn check_list_column(active: &DataDictionary, entity: &str, col: &str) -> Result
             collection: false,
             ..
         } => {
-            let has_name = active
+            let has_title = active
                 .active_entity(target)
-                .is_some_and(|t| t.fields().any(|f| f.name() == "name"));
-            if has_name {
+                .is_some_and(|t| t.title_field().is_some());
+            if has_title {
                 Ok(())
             } else {
-                Err(format!("Ziel '{target}' von '{col}' hat kein Feld 'name'"))
+                Err(format!(
+                    "Ziel '{target}' von '{col}' hat weder title_field noch ein Feld 'name'"
+                ))
             }
         }
         FieldSpec::Lookup { .. } => Err(format!(
@@ -1350,6 +1457,8 @@ mod value_list_tests;
 
 #[cfg(test)]
 mod primary_key_tests;
+#[cfg(test)]
+mod relationship_tests;
 
 #[cfg(test)]
 mod code_key_tests;

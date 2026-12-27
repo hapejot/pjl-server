@@ -82,6 +82,23 @@ automatisch ausgeblendet.
 { "Atom": { "name": "industry", "side_effects": ["industry"] } }
 ```
 
+### Titelfeld (`title_field`)
+
+`title_field` nennt das Feld mit der menschenlesbaren Bezeichnung eines Datensatzes:
+
+```json
+{ "name": "Invoice", "title_field": "invoice_number" }
+```
+
+* Verwendet wird es als Titel der Object Page (`UI.HeaderInfo`), als Text von Verknüpfungen, in
+  Wertehilfen, als verlinkte Spalte in Listen und in der Facettensuche.
+* Ohne Angabe gilt das Feld `name`, falls vorhanden.
+* Erlaubt ist nur ein eigenes `Edm.String`-Feld ohne Festwertliste, sonst startet der Server nicht.
+  Für zusammengesetzte Titel ein berechnetes Feld anlegen.
+* Hat das Ziel einer Verknüpfung kein Titelfeld, zeigt die Oberfläche den Schlüssel, und der Server
+  schreibt beim Start eine Warnung ins Protokoll.
+* `title_field` ist auch im Overlay und im Designer („Title Field“) möglich.
+
 ### Suchfeld (`$search`)
 
 Das Suchfeld über Listen und in Wertehilfe-Dialogen durchsucht ohne weitere Angabe alle eigenen
@@ -174,7 +191,7 @@ Auswahl verengt die angebotenen Merkmale.
 * Eine Bedingung vergleicht ein eigenes Feld der Entität: `op` ist `eq` (Standard) oder `ne`, `value` ein Text,
   eine ganze Zahl, ein Wahrheitswert oder `null`. Mehrere Bedingungen gelten zusammen. Bei `ne` zählt ein
   leeres Feld als ungleich.
-* Entität und Suchmerkmal brauchen ein Feld `name`, es ist der angezeigte Titel.
+* Entität und Suchmerkmal brauchen ein Titelfeld (`title_field` oder `name`), es wird als Titel angezeigt.
 * Mehrere Einträge ergeben mehrere Tabs. Sie lassen sich nicht miteinander kombinieren.
 * Fehler in der Angabe verhindern den Start mit einer Meldung.
 * Angeboten werden die 50 häufigsten Merkmale, weitere findet das Suchfeld. „Treffer in der Liste anzeigen“

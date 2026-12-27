@@ -3,9 +3,12 @@ sap.ui.define(["videos/ext/TagSearch"], function (TagSearch) {
 
     // Setzt die Quelle des Players auf die Video-ID des Object-Page-Kontexts.
     // Am Ende eines Videos springt die Wiedergabeliste (Tag-Suche) zum naechsten Video.
+    // Die Erweiterung gilt fuer alle Object Pages: Unterseiten (z. B. ein Tag des Videos) haben eine
+    // eigene ID und duerfen den Player der Videoseite nicht veraendern.
     function attachSource(oView) {
         var oCtx = oView.getBindingContext();
-        var sId = oCtx ? oCtx.getProperty("ID") : undefined;
+        var bVideo = !!oCtx && /^\/VideoSet\([^)]*\)$/.test(oCtx.getPath());
+        var sId = bVideo ? oCtx.getProperty("ID") : undefined;
         var oVideo = document.getElementById("videoPlayer");
         if (!oVideo || !sId) { return; }
         oVideo.onended = function () { TagSearch.playNext(sId); };

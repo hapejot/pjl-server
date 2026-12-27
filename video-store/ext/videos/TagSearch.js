@@ -12,7 +12,7 @@
  * Zustand im Modell "tagsearch", das die Controller-Erweiterung an die View haengt
  * (ext/videos/TagSearchController.controller.js). Veraltete Antworten werden ueber eine Laufnummer verworfen.
  */
-sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m/MessageToast", "sap/ui/core/UIComponent"], function (ObjectPath, JSONModel, MessageToast, UIComponent) {
+sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m/MessageToast", "sap/ui/core/UIComponent", "fiori/ext/Format"], function (ObjectPath, JSONModel, MessageToast, UIComponent, Format) {
     "use strict";
 
     var TOP_FACETS = 50;
@@ -106,7 +106,7 @@ sap.ui.define(["sap/base/util/ObjectPath", "sap/ui/model/json/JSONModel", "sap/m
                     return {
                         ID: r.ID,
                         name: r.name,
-                        durationText: r.duration_seconds ? Math.round(r.duration_seconds / 60) + " min" : ""
+                        durationText: Format.duration(r.duration_seconds)
                     };
                 });
                 var all = append ? model.getProperty("/results").concat(rows) : rows;

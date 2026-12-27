@@ -36,7 +36,7 @@
 //! * `ON DELETE SET NULL` wird zur reinen Assoziation.
 //! * Die Cascade-Kette `Video -> VideoJob` (`video_jobs` haengt am Agent).
 //! * Eindeutigkeit bei zusammengesetzten und fehlenden Schluesseln.
-//! * `$apply`/Aggregation und sinnvolles `$search` existieren in diesem Repo nicht.
+//! * `$apply`/Aggregation existiert in diesem Repo nicht (daher die Tag-Facetten in [`tags`]).
 //!
 //! # Typen im Ziel
 //!

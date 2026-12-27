@@ -118,7 +118,7 @@ Im `ui`-Block einer Entität:
 ```
 
 * `key`: Id des Abschnitts.
-* `title`: Text, auch `{{i18nKey}}`.
+* `title`: Text, auch `{{i18nKey}}`. Eigene Schlüssel stehen in `<MODEL_ROOT>/i18n.properties`.
 * `fragment`: Dateiname ohne `.fragment.xml`, liegt unter `<MODEL_ROOT>/ext/<app>/fragment/`.
 * `anchor` / `placement`: Position relativ zu einem Abschnitt (Standard: `GeneralSection`, `After`).
 * `hide_facets`: Standardfacetten der Navigation ausblenden (Id = `<navigation>Section`).

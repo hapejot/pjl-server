@@ -4,8 +4,9 @@
 //!   die Agent-ID des Videos aus dem Store und holt das Bild vom Thumbnail-Dienst
 //!   (`{THUMBNAIL_BASE_URL}/{agent}/thumbnail/{video}/{n}`). Vermeidet
 //!   CORS/Private-Network-Probleme im Browser.
-//! * `GET /ext/video/fragment/Thumbnails.fragment.xml`: Custom Section der
-//!   Video-Object-Page; ersetzt die Standard-Facet der Navigation `_VideoThumbnails`.
+//!
+//! Die Fragmente liegen unter `ext/videos/`, die Texte in `i18n.properties`. Beides liefert der
+//! fiori-server aus dem Modellverzeichnis aus.
 //!
 //! Der fiori-server kennt diese Datei nicht; sie haengt sich ueber
 //! [`fiori_server::extension::Extension`] ein.
@@ -75,31 +76,8 @@ impl Extension for VideoThumbnails {
         });
         Router::new()
             .route("/ext/video/thumbnail/{video_id}/{n}", get(thumbnail))
-            .route("/apps/Video/i18n/i18n.properties", get(i18n_default))
-            .route("/apps/Video/i18n/i18n_de.properties", get(i18n_de))
-            .route("/apps/Video/i18n/i18n_en.properties", get(i18n_en))
             .with_state(state)
     }
-}
-
-const I18N_DEFAULT: &str = include_str!("../i18n/i18n.properties");
-const I18N_DE: &str = include_str!("../i18n/i18n_de.properties");
-const I18N_EN: &str = include_str!("../i18n/i18n_en.properties");
-
-fn properties(body: &'static str) -> Response {
-    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response()
-}
-
-async fn i18n_default() -> Response {
-    properties(I18N_DEFAULT)
-}
-
-async fn i18n_de() -> Response {
-    properties(I18N_DE)
-}
-
-async fn i18n_en() -> Response {
-    properties(I18N_EN)
 }
 
 /// Fehlerantwort mit Begruendung im Body und Log-Eintrag mit allen Details.

@@ -446,9 +446,9 @@ Vollständiges Beispiel: Abschnitt 10.
 | `fiori-server/src/server.rs` | Routing und Start, `run_with(config, extensions)` |
 | `fiori-server/src/extension.rs` | Trait `Extension`, Zusammenführen der Object-Page-Beiträge |
 | `video-store/src/bin/video-runtime.rs` | Startet den Server mit den Video-Erweiterungen |
-| `video-store/src/thumbnails.rs` | Video-Erweiterung: Proxy, Custom Section, i18n-Routen |
+| `video-store/src/thumbnails.rs` | Video-Erweiterung: Proxy für die Vorschaubilder |
 | `video-store/fragments/Thumbnails.fragment.xml` | Fragment der Custom Section |
-| `video-store/i18n/*.properties` | Sprachdateien (Standard Deutsch, `_en`, `_de`) |
+| `video-store/i18n.properties` | Zusätzliche Texte (Abschnitte, Spalten), siehe 10.6 |
 | `docs/draft-de.md` | Draft-Verhalten (Spezifikation) |
 
 ---
@@ -641,14 +641,14 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
   `@com.sap.vocabularies.UI.v1.LineItem.columns` ein.
 * `anchor` verweist auf den Schlüssel einer bestehenden Spalte (hier `name`).
 
-### 10.6 Sprachdateien (i18n)
+### 10.6 Texte (i18n)
 
-* Dateien in `video-store/i18n/`: `i18n.properties` (Standard, Deutsch), `i18n_en.properties`,
-  `i18n_de.properties`. Jede enthält dieselben Schlüssel.
-* Ausliefern über feste Routen unter `/apps/Video/i18n/...` (siehe `thumbnails.rs`, Funktionen
-  `i18n_default`, `i18n_de`, `i18n_en`).
+* Eigene Texte stehen in `<MODEL_ROOT>/i18n.properties`, hier `video-store/i18n.properties`. Der
+  fiori-server mischt sie mit den Bezeichnungen aus der `ddic.json` und liefert sie für alle Apps aus.
+* Keine eigenen Routen unter `/apps/<App>/i18n/` anlegen: Sie ersetzen die Datei des Servers, und
+  die Oberfläche zeigt dann `Video.name` statt „Name“.
+* Es gibt eine Datei für alle Sprachen.
 * Verwendung in Manifest-Werten als `{{schluessel}}` (Section-Titel, Spalten-Header).
-* Neuer Schlüssel: in **alle drei** Dateien eintragen, sonst zeigt die Oberfläche den Schlüssel.
 
 ### 10.7 Entwicklungszyklus
 
@@ -672,7 +672,7 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 - [ ] Trait-Methoden implementiert, die tatsächlich gebraucht werden
 - [ ] In `video-runtime.rs` eingehängt
 - [ ] Fragment-Route entspricht dem Template-Namen (Punkte werden zu Schrägstrichen)
-- [ ] Alle i18n-Schlüssel in `i18n.properties`, `_de` und `_en`
+- [ ] Alle i18n-Schlüssel in `i18n.properties`
 - [ ] Facet-Schlüssel mit `visible: false` ausgeblendet, falls Standard-Facet ersetzt wird
 - [ ] Bilder/Daten nur same-origin über eigene Route laden (siehe 10.10)
 - [ ] `cargo test` und `cargo check --workspace` grün
@@ -683,13 +683,13 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 | Symptom                                                         | Ursache                                              | Lösung                                            |
 | --------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------- |
 | Section erscheint nicht, kein Fehler                            | Template-Name falsch oder Fragment-Route fehlt       | Namen und Route abgleichen (10.4 Schritt 3)       |
-| 404 auf `.../Component-preload.js` oder `.../i18n_*.properties` | Namespace nicht gemappt oder Datei fehlt             | Mapping über `ui5_paths`, Routen für i18n anlegen |
+| 404 auf `.../Component-preload.js` oder `.../i18n_*.properties` | Namespace nicht gemappt oder Datei fehlt             | Mapping über `ui5_paths` |
 | Bild-URL mit `null` (`/thumbnail/null/...`)                     | `$expand` im Draft liefert kein `video`              | Fremdschlüssel direkt lesen (`video_ID`, `${ID}`) |
 | `FormatException` bei Datum                                     | Mikrosekunden oder leerer String                     | Normalisierung im Import (`datetime_offset`)      |
 | CORS/Private-Network-Fehler im Browser                          | Seite lädt Bild direkt von fremdem Host (`nuc:9000`) | Proxy same-origin über eigene Route               |
 | Änderung an Fragment wirkt nicht                                | Eingebettet per `include_str!`, altes Image läuft    | Image neu bauen                                   |
 | Alte Oberfläche trotz neuem Image                               | Browser-Cache                                        | Strg+F5                                           |
-| Schlüssel statt Text in der Oberfläche                          | i18n-Schlüssel in einer Sprachdatei fehlt            | in allen Dateien ergänzen                         |
+| Schlüssel statt Text in der Oberfläche                          | Schlüssel fehlt oder eigene i18n-Route               | `i18n.properties` ergänzen, Route entfernen (10.6) |
 
 ### 10.10 Regeln für Bilder und Fremddienste
 
@@ -736,8 +736,10 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
   Die Auswahl ist UND-verknüpft. Jede Änderung lädt Facetten und Trefferliste neu.
 * Trefferliste über `GET /ext/video/tags/videos?selected=<ids>&skip=0&top=100`. Sortiert nach Name,
   seitenweise (Button "Weitere Videos laden"). Vorschau je Zeile über `/ext/video/thumbnail/<ID>/0`.
-* **Warum nicht OData-Filter**: `_VideoTags/any(...)` läuft im Store ohne Index über ca. 1,6 Mio
-  Zuordnungen. Lokaler Test mit 2 Tags: über 120 s ohne Antwort. Deshalb liefert der Index die Liste.
+* **OData-Filter**: Der frühere Befund (über 120 s mit 2 Tags) gilt nicht mehr, seit der Store Indizes
+  auf den Fremdschlüsseln anlegt. Messung mit 100.000 Videos und 1,5 Mio Zuordnungen (PostgreSQL 17,
+  Debug-Build): `VideoSet` mit `_VideoTags/any(...)` 0,02 s bis 1,6 s, die eigene Route 0,02 s bis
+  0,8 s. Für die Trefferliste käme damit auch der Standard infrage, für die Facetten nicht.
 * Konsistenz: Trefferzahl der Liste und `matches` der Facetten kommen aus derselben Berechnung.
 * Die Seite ist vorerst nicht im Launchpad. Verlinkung ist ein offener Punkt.
 

@@ -15,10 +15,12 @@
 # will:
 #
 #   docker compose --profile dev up -d postgres
-#   PJL_TEST_POSTGRES=postgres://pjl:pjl@localhost:5433/pjl cargo test
+#   cargo test --features postgres-relational-store/docker-tests,video-store/docker-tests
 #
-# Ohne die Variable ueberspringen die Postgres-Tests sich selbst - ein
-# `cargo test` ohne laufende Datenbank bleibt gruen.
+# Ohne das Feature `docker-tests` werden die Postgres-Tests nicht gebaut - ein
+# `cargo test` ohne laufende Datenbank bleibt gruen. Eine andere Datenbank
+# laesst sich ueber `PJL_TEST_POSTGRES` angeben. Die CI nutzt dieselbe Version
+# (`.github/workflows/rust.yml`).
 
 services:
   designer:

@@ -2,10 +2,9 @@
 	xmlns="sap.m"
 	xmlns:core="sap.ui.core">
 	<!--
-		Thumbnail-Flow fuer die Video-Object-Page (Custom Section der Erweiterung
-		video-store, siehe src/thumbnails.rs). Die Bilder laden ueber den
-		same-origin Proxy /ext/video/thumbnail/<video_ID>/<thumbnail_index>; der
-		Proxy ermittelt die Agent-ID und holt das Bild vom Thumbnail-Dienst.
+		Thumbnail-Flow fuer die Video-Object-Page (Custom Section). Die Bilder laden ueber den
+		same-origin Proxy /proxy/Video/thumbnail/<video_ID>/<thumbnail_index>; den
+		Pfad beim Zieldienst bestimmt proxy_thumbnail: in scripts/Video.st.
 		FlexBox mit wrap: Kacheln fliessen, keine feste Zeilenordnung.
 	-->
 	<FlexBox
@@ -22,7 +21,7 @@
 			templateShareable: false
 		}">
 		<Image
-			src="{= '/ext/video/thumbnail/' + ${video_ID} + '/' + ${thumbnail_index} }"
+			src="{= '/proxy/Video/thumbnail/' + ${video_ID} + '/' + ${thumbnail_index} }"
 			alt="{= 'Thumbnail ' + ${thumbnail_index} }"
 			width="200px"
 			densityAware="false"

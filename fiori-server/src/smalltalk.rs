@@ -14,11 +14,12 @@ use crate::extension::{
     ActionError, ActionHandler, BoundAction, Extension, HeaderButton, script_entity,
 };
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
+use crate::proxy::{ProxyExtension, Upstreams};
 use crate::script_store::StoreAccess;
 
 /// Skripte laufen synchron. Der Server-Thread gibt seine uebrigen Aufgaben vorher ab, damit
 /// ein langsames Skript keine anderen Anfragen aufhaelt.
-fn run_script<T>(access: Option<StoreAccess>, script: impl FnOnce() -> T) -> T {
+pub(crate) fn run_script<T>(access: Option<StoreAccess>, script: impl FnOnce() -> T) -> T {
     use tokio::runtime::{Handle, RuntimeFlavor};
     let script = || match access {
         Some(access) => smalltalk_hooks::with_store(Arc::new(access), script),
@@ -51,13 +52,18 @@ fn script_err(error: SmalltalkError) -> HookError {
 }
 
 /// Text fuer die Oberflaeche. Programmierfehler stehen zusaetzlich mit der Aufrufkette im Log.
-fn report_script_error(error: &SmalltalkError) -> String {
+pub(crate) fn report_script_error(error: &SmalltalkError) -> String {
     let raw = error.to_string();
     let message = smalltalk_user_message(&raw);
     if !raw.contains(USER_ERROR) {
         tracing::error!("{message}{}", call_chain(&raw));
     }
     message
+}
+
+/// Stammt die Meldung aus `self error:`, also vom Verfasser des Skripts?
+pub(crate) fn is_user_error(error: &SmalltalkError) -> bool {
+    error.to_string().contains(USER_ERROR)
 }
 
 /// Kennzeichnet Meldungen aus `self error:`.
@@ -354,6 +360,13 @@ impl SmalltalkExtension {
         }
         trace!("with actions returned okay");
         Ok(self)
+    }
+}
+
+impl SmalltalkExtension {
+    /// Weiterleitungen der `ddic.json`; `None`, wenn es keine gibt.
+    pub fn proxies(&self, upstreams: &Upstreams) -> anyhow::Result<Option<ProxyExtension>> {
+        ProxyExtension::new(self.hooks.clone(), self.ddic.clone(), upstreams)
     }
 }
 

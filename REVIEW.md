@@ -263,10 +263,9 @@ automatisch behebbar.
 
 ### Anwendungen: `video-store`, `hexagon_contacts_rs`
 
-- `video-store`: eigene Routen für Streaming, Thumbnails, Tag-Suche. Der
-  Stream-Pfad wird aus Mount + relativem Pfad gebildet (`src/player.rs:190`);
-  es gibt Pfad-Join-Tests (`src/player/path_tests.rs`), Routen- und
-  Fehlerfalltests fehlen. Das Verzeichnis ist lokal 324 MB groß
+- `video-store`: eigene Route nur noch für die Trefferzahlen der Tag-Suche. Streaming
+  und Thumbnails laufen über die Weiterleitungen des Servers; der Stream-Pfad entsteht in
+  `scripts/Video.st` (Test: `tests/proxy.rs`). Das Verzeichnis ist lokal 324 MB groß
   (überwiegend ungetrackte Daten) – sicherstellen, dass `.gitignore` greift.
 - `hexagon_contacts_rs`: eigenständige Demo (eigenes `Cargo.lock`, kein
   Workspace-Member, keine Verwendung durch andere Crates). Sollte entweder

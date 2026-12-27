@@ -53,7 +53,7 @@
 					<core:CustomData key="id" value="{tagsearch>ID}" />
 				</customData>
 				<Image
-					src="{= '/ext/video/thumbnail/' + ${tagsearch>ID} + '/0' }"
+					src="{= '/proxy/Video/thumbnail/' + ${tagsearch>ID} + '/0' }"
 					alt="{tagsearch>name}"
 					width="200px"
 					densityAware="false"

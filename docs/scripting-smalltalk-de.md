@@ -740,6 +740,10 @@ PjlEntity subclass: Link [
   `PjlUrl`. Parameter wie `token` bleiben erhalten; solche Werte sollte das Skript entfernen.
 * **Umlaut-Domains** erscheinen in `host` in der technischen Form, etwa `xn--mller-kva.de`.
 
+### Base64
+
+`PjlBase64 encode: 'Text'` liefert den Text als UTF-8 in Base64 (mit `/`, `+` und `=`).
+
 ## 10. Andere Datensätze lesen und schreiben
 
 Für jede Entität der `ddic.json` gibt es eine Klasse mit demselben Namen, auch wenn sie kein eigenes

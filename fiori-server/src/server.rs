@@ -60,9 +60,16 @@ pub async fn run_with(
 
     // Skripte zuletzt registriert: ihre Hooks liegen aussen und sehen jeden Request zuerst.
     if let Some(dir) = &sources.scripts {
-        add_scripts(dir, &base, config.designer, &mut extensions)?;
+        add_scripts(
+            dir,
+            &base,
+            config.designer,
+            &config.proxy_upstreams,
+            &mut extensions,
+        )?;
     }
     crate::extension::ensure_actions_bound(&base, &extensions)?;
+    crate::proxy::ensure_scripts(&base, sources.scripts.as_ref().map(|dir| dir.repo.as_ref()))?;
 
     // Generische UI-Erweiterung aus den `ui`-Bloecken der ddic.json (Formate, ausgeblendete
     // Felder, App-Assets). Wird nach den Skripten eingetragen, damit sie nicht ueberschrieben werden.
@@ -144,6 +151,7 @@ fn add_scripts(
     dir: &crate::sources::DirRef,
     base: &DataDictionary,
     designer: bool,
+    upstreams: &crate::proxy::Upstreams,
     extensions: &mut crate::extension::Extensions,
 ) -> anyhow::Result<()> {
     if has_scripts(dir, "", ".st")? {
@@ -166,6 +174,9 @@ fn add_scripts(
                 action.set,
                 action.name
             );
+        }
+        if let Some(proxies) = smalltalk_extension.proxies(upstreams)? {
+            extensions.push(Arc::new(proxies));
         }
         extensions.push(Arc::new(smalltalk_extension));
     }
@@ -614,7 +625,7 @@ mod tests {
         .unwrap();
 
         let mut extensions = Vec::new();
-        add_scripts(&dir, &base, false, &mut extensions).unwrap();
+        add_scripts(&dir, &base, false, &Default::default(), &mut extensions).unwrap();
 
         crate::extension::ensure_actions_bound(&base, &extensions).unwrap();
         assert_eq!(extensions.len(), 2);

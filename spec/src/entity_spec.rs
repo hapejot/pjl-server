@@ -542,6 +542,10 @@ pub struct EntitySpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) actions: Vec<EntityAction>,
 
+    /// Weiterleitungen an einen anderen Dienst, je Datensatz.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) proxies: Vec<EntityProxy>,
+
     /// Vorbelegte Filterwerte je Atom-Feld (`Common.FilterDefaultValue`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) filter_defaults: BTreeMap<String, FilterDefault>,
@@ -605,6 +609,23 @@ pub struct EntityAction {
     /// Aktion nur anbieten und ausfuehren, wenn das Feld den Wert hat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available_if: Option<ActionCondition>,
+}
+
+/// Weiterleitung `GET /proxy/<Entitaet>/<name>/<ID>/...`. Das Skript der Entitaet liefert in
+/// `proxy_<name>:` den Pfad beim Zieldienst; dessen Adresse steht in der Serverkonfiguration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntityProxy {
+    /// Name in der Adresse und in `proxy_<name>:`.
+    pub name: String,
+    /// Name des Zieldienstes in `PROXY_UPSTREAMS`.
+    pub upstream: String,
+    /// So lange darf der Browser die Antwort behalten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_seconds: Option<u32>,
+    /// Typ der Antwort, falls der Zieldienst keinen nennt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
 }
 
 /// Bedingung `<field> == <equals>` am Datensatz der Aktion.
@@ -1078,6 +1099,11 @@ impl EntitySpec {
         &self.actions
     }
 
+    /// Weiterleitungen an andere Dienste.
+    pub fn proxies(&self) -> &[EntityProxy] {
+        &self.proxies
+    }
+
     /// Plural-Anzeigename.
     pub fn type_name_plural(&self) -> &str {
         &self.type_name_plural
@@ -1185,6 +1211,7 @@ impl EntitySpec {
             fields: vec![],
             list_views: vec![],
             actions: vec![],
+            proxies: vec![],
             filter_defaults: BTreeMap::new(),
             selection_fields: vec![],
             search_fields: None,

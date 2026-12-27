@@ -2859,6 +2859,15 @@
           "available_if": { "field": "is_streamable", "equals": false }
         }
       ],
+      "proxies": [
+        {
+          "name": "thumbnail",
+          "upstream": "media",
+          "content_type": "image/jpeg",
+          "cache_seconds": 86400
+        },
+        { "name": "stream", "upstream": "media", "content_type": "video/mp4" }
+      ],
       "fields": [
         {
           "Atom": {

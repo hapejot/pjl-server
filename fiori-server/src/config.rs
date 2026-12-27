@@ -97,6 +97,12 @@ pub struct Cli {
     #[arg(long, env = "TERM3270_BIND", default_value = "127.0.0.1")]
     pub term3270_bind: IpAddr,
 
+    /// Zieldienste der Weiterleitungen aus der `ddic.json`: `name=http://host/pfad`,
+    /// mehrere mit Komma getrennt.
+    #[arg(long = "proxy-upstream", env = "PROXY_UPSTREAMS", value_delimiter = ',',
+          value_parser = crate::proxy::parse_upstream)]
+    pub proxy_upstreams: Vec<(String, reqwest::Url)>,
+
     /// Optionale Quelle zusaetzlicher oder ueberschreibender Web-Assets:
     /// `file://<pfad>` oder `zip://<pfad>`. Die Standardressourcen sind eingebettet.
     #[arg(long, env = "FIORI_ROOT")]
@@ -132,6 +138,7 @@ impl Cli {
             store_pg_url: self.store_pg_url,
             term3270_port: self.term3270_port,
             term3270_bind: self.term3270_bind,
+            proxy_upstreams: self.proxy_upstreams.into_iter().collect(),
             fiori_root: self.fiori_root,
             model_root: Some(self.model_root),
         }
@@ -159,6 +166,8 @@ pub struct ServerConfig {
     /// 3270-Schnittstelle nur aktiv, wenn gesetzt.
     pub term3270_port: Option<u16>,
     pub term3270_bind: IpAddr,
+    /// Zieldienste der Weiterleitungen, siehe `proxy.rs`.
+    pub proxy_upstreams: crate::proxy::Upstreams,
     /// Optionale Quelle zusaetzlicher Web-Assets (`file://` oder `zip://`).
     pub fiori_root: Option<String>,
     /// Quelle fuer Modell, Skripte und Extensions; muss beim Serverstart gesetzt sein.
@@ -191,6 +200,7 @@ impl ServerConfig {
             store_pg_url: None,
             term3270_port: None,
             term3270_bind: IpAddr::from([127, 0, 0, 1]),
+            proxy_upstreams: Default::default(),
             fiori_root: None,
             model_root: None,
         }

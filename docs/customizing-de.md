@@ -439,6 +439,53 @@ kein atomarer Read-Modify-Write: parallele Änderungen können dazwischenliegen.
 Bei Mehrfachauswahl wird jeder Satz separat behandelt, nicht gemeinsam gebucht.
 Für produktive Buchungen mit Konsistenzanforderungen ist dies nicht geeignet.
 
+### Weiterleitungen (Bilder, Videos, Dateien)
+
+Der Browser lädt Bilder und Videos am besten über den Server, sonst scheitert er an CORS oder an nicht
+erreichbaren Rechnern im internen Netz. Eine Entität deklariert dafür Weiterleitungen:
+
+```json
+"proxies": [
+  { "name": "thumbnail", "upstream": "media", "content_type": "image/jpeg", "cache_seconds": 86400 }
+]
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `name` | Name in der Adresse und in der Skriptmethode `proxy_<name>:` (Buchstaben, Ziffern, `_`) |
+| `upstream` | Name des Zieldienstes in `PROXY_UPSTREAMS` |
+| `content_type` | Typ der Antwort, wenn der Zieldienst keinen oder nur `application/octet-stream` nennt |
+| `cache_seconds` | So lange darf der Browser die Antwort behalten; ohne Angabe entscheidet der Browser |
+
+Den Pfad beim Zieldienst liefert das Smalltalk-Skript `<Entity>.st`; in Rhai gibt es das nicht.
+`self` ist der Datensatz und kann nicht geändert werden, `ctx payload` enthält die weiteren Abschnitte
+der Adresse als Texte:
+
+```smalltalk
+"/proxy/Video/thumbnail/<ID>/<Nummer>"
+proxy_thumbnail: ctx [
+    ctx payload size = 1 ifFalse: [self error: 'Nummer des Vorschaubilds fehlt'].
+    ^self agent_ID, '/thumbnail/', self ID, '/', (ctx payload at: 1)
+]
+```
+
+Die Adresse des Zieldienstes steht nur in der Serverkonfiguration, hier
+`PROXY_UPSTREAMS=media=http://medien:9000/proxy`. Der Aufruf `GET /proxy/Video/thumbnail/<ID>/0` holt dann
+`http://medien:9000/proxy/<agent_ID>/thumbnail/<ID>/0`.
+
+* Das Skript liefert den Pfad als normalen Text, der Server kodiert Sonderzeichen. `?` und `#` werden
+  Teil des Pfads, eine Abfrage lässt sich nicht anhängen. Pfade mit `.` oder `..` als Abschnitt lehnt
+  der Server ab. Umleitungen folgt er nur innerhalb des Zieldienstes.
+* Gelesen wird der aktive Satz, sonst der Entwurf. `File find: ...` und Ähnliches im Skript finden nur
+  aktive Sätze.
+* `Range` und die bedingten Header (`If-None-Match` usw.) werden durchgereicht, Videos lassen sich also
+  spulen. Andere Header gehen nicht an den Zieldienst, auch nicht der Benutzer.
+* Antworten: `404` bei unbekanntem Satz, bei `self error:` und wenn der Zieldienst 404 meldet; `502`, wenn
+  er nicht erreichbar ist oder einen anderen Fehler meldet; `503`, wenn er in `PROXY_UPSTREAMS` fehlt;
+  `504` bei Zeitüberschreitung; `500` bei Fehlern im Skript.
+* Zugriffe und der letzte Fehler stehen in `/status` unter `proxies` und in der 3270-Ansicht `proxy`.
+* Ohne `AUTH_REQUIRED` kann jeder mit Zugriff auf den Server die Weiterleitungen aufrufen.
+
 ## 12. Rust-Extensions
 
 Für Routen, Actions und Logik, die nicht in Rhai passt, implementiert man den Trait
@@ -455,6 +502,7 @@ das lässt sich über `ui` lösen.
 |---|---|---|
 | `--model-root` | `MODEL_ROOT` | Gemeinsame Modellquelle mit `ddic.json`, `scripts/` und `ext/` (Pflicht) |
 | `--ddic-overlay` | `DDIC_OVERLAY` | Overlay zur `ddic.json` (Listenansichten, Facetten) |
+| `--proxy-upstream` | `PROXY_UPSTREAMS` | Zieldienste der Weiterleitungen (Abschnitt 11) |
 
 Ein Overlay (`overlay/ddic.overlay.json`) ergänzt die Basis, ohne sie zu verändern. Es eignet sich für
 Dinge, die nicht bei jeder Migration neu erzeugt werden sollen. Mit `entities[].data_points` lassen

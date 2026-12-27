@@ -400,11 +400,11 @@ Darstellungen für Actions. Einstiegspunkte sind die passenden Generatoren unter
 ### 8.6 Konfiguration und Deployment (`compose.yaml`, `Dockerfile`)
 
 * Umgebungsvariablen: `PORT`, `DATA_DIR`, `WEB_ROOT`, `MODEL_ROOT`, `RUST_LOG`,
-  zusätzlich für die Video-Erweiterung `THUMBNAIL_BASE_URL` (Default `http://nuc:9000/proxy`).
+  `PROXY_UPSTREAMS` mit dem Dienst `media` für Vorschaubilder und Videos (10.10).
 * Authentifizierung: `AUTH_USER_HEADER` (Standard `X-Forwarded-User`) und `AUTH_REQUIRED`
   (Standard aus). Details in 10.12.
 * Das Runtime-Image startet `/app/video-runtime` (nicht mehr `pjl-runtime`). `video-runtime`
-  ist `pjl-runtime` plus die Video-Erweiterungen aus Abschnitt 10.
+  ist `pjl-runtime` plus die Trefferzahlen der Tag-Suche (10.13). Alles andere läuft auch mit `pjl-runtime`.
 * `WEB_ROOT` für eigene statische Assets. Liegt dort eine App-Datei, wird sie über den
   Fallback-Dienst ausgeliefert; Standarddateien müssen nicht auf der Festplatte liegen.
 * Migration erneut auslösen: `docker compose ... run --rm migrate --force`.
@@ -445,8 +445,8 @@ Vollständiges Beispiel: Abschnitt 10.
 | `fiori-server/src/hook.rs` | Hooks für Laufzeitlogik |
 | `fiori-server/src/server.rs` | Routing und Start, `run_with(config, extensions)` |
 | `fiori-server/src/extension.rs` | Trait `Extension`, Zusammenführen der Object-Page-Beiträge |
-| `video-store/src/bin/video-runtime.rs` | Startet den Server mit den Video-Erweiterungen |
-| `video-store/src/thumbnails.rs` | Video-Erweiterung: Proxy für die Vorschaubilder |
+| `video-store/src/bin/video-runtime.rs` | Startet den Server mit den Trefferzahlen der Tag-Suche |
+| `video-store/scripts/Video.st` | Aktion „Konvertieren“, Pfade für Vorschaubilder und Videos |
 | `video-store/fragments/Thumbnails.fragment.xml` | Fragment der Custom Section |
 | `video-store/i18n.properties` | Zusätzliche Texte (Abschnitte, Spalten), siehe 10.6 |
 | `docs/draft-de.md` | Draft-Verhalten (Spezifikation) |
@@ -495,7 +495,7 @@ zusammengeführt. Bei gleichem Schlüssel gewinnt die später eingehängte Erwei
 
 ```rust
 let extensions: fiori_server::extension::Extensions = vec![
-    Arc::new(VideoThumbnails::from_env()),
+    Arc::new(VideoTagFacets::new()),
     Arc::new(MeineErweiterung::new()),          // neu hinzufügen
 ];
 server::run_with(config, extensions).await
@@ -503,7 +503,9 @@ server::run_with(config, extensions).await
 
 Die Erweiterung braucht ein `pub mod` in `video-store/src/lib.rs`, damit das Binary sie sieht.
 
-### 10.3 Rezept A: Eigene Route (z. B. Proxy oder Datenendpoint)
+### 10.3 Rezept A: Eigene Route (z. B. Datenendpoint)
+
+Für Bilder und Dateien anderer Dienste ist keine eigene Route nötig, siehe 10.10.
 
 ```rust
 use std::sync::Arc;
@@ -597,7 +599,7 @@ async fn fragment() -> impl IntoResponse {
   <FlexBox wrap="Wrap" items="{ path: '_VideoThumbnails',
                                parameters: { $orderby: 'thumbnail_index' },
                                templateShareable: false }">
-    <Image src="{= '/ext/video/thumbnail/' + ${video_ID} + '/' + ${thumbnail_index} }"
+    <Image src="{= '/proxy/Video/thumbnail/' + ${video_ID} + '/' + ${thumbnail_index} }"
            width="200px" densityAware="false" class="sapUiTinyMargin" />
   </FlexBox>
 </core:FragmentDefinition>
@@ -631,7 +633,7 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 
 ```xml
 <core:FragmentDefinition xmlns="sap.m" xmlns:core="sap.ui.core">
-  <Image src="{= '/ext/video/thumbnail/' + ${ID} + '/0' }" width="96px"
+  <Image src="{= '/proxy/Video/thumbnail/' + ${ID} + '/0' }" width="96px"
          densityAware="false" class="sapUiTinyMarginTopBottom" />
 </core:FragmentDefinition>
 ```
@@ -674,7 +676,7 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 - [ ] Fragment-Route entspricht dem Template-Namen (Punkte werden zu Schrägstrichen)
 - [ ] Alle i18n-Schlüssel in `i18n.properties`
 - [ ] Facet-Schlüssel mit `visible: false` ausgeblendet, falls Standard-Facet ersetzt wird
-- [ ] Bilder/Daten nur same-origin über eigene Route laden (siehe 10.10)
+- [ ] Bilder/Daten nur same-origin laden (siehe 10.10)
 - [ ] `cargo test` und `cargo check --workspace` grün
 - [ ] Image neu gebaut, Browser hart neu geladen, Konsole geprüft
 
@@ -686,18 +688,19 @@ Zellen-Fragment `fragments/PreviewColumn.fragment.xml`:
 | 404 auf `.../Component-preload.js` oder `.../i18n_*.properties` | Namespace nicht gemappt oder Datei fehlt             | Mapping über `ui5_paths` |
 | Bild-URL mit `null` (`/thumbnail/null/...`)                     | `$expand` im Draft liefert kein `video`              | Fremdschlüssel direkt lesen (`video_ID`, `${ID}`) |
 | `FormatException` bei Datum                                     | Mikrosekunden oder leerer String                     | Normalisierung im Import (`datetime_offset`)      |
-| CORS/Private-Network-Fehler im Browser                          | Seite lädt Bild direkt von fremdem Host (`nuc:9000`) | Proxy same-origin über eigene Route               |
+| CORS/Private-Network-Fehler im Browser                          | Seite lädt Bild direkt von fremdem Host (`nuc:9000`) | Weiterleitung des Servers (10.10)                 |
 | Änderung an Fragment wirkt nicht                                | Eingebettet per `include_str!`, altes Image läuft    | Image neu bauen                                   |
 | Alte Oberfläche trotz neuem Image                               | Browser-Cache                                        | Strg+F5                                           |
 | Schlüssel statt Text in der Oberfläche                          | Schlüssel fehlt oder eigene i18n-Route               | `i18n.properties` ergänzen, Route entfernen (10.6) |
 
 ### 10.10 Regeln für Bilder und Fremddienste
 
-* Die Oberfläche lädt nur von der eigenen Origin. Externe Dienste über eine eigene Route
-  (Proxy) anbinden, die serverseitig abruft.
-* Der Proxy holt Daten mit einem HTTP-Client. Im `video-store` ist `reqwest` (rustls) eingebunden.
-* Upstream-Adresse über Umgebungsvariable konfigurieren (`THUMBNAIL_BASE_URL`), nicht fest
-  im Code.
+* Die Oberfläche lädt nur von der eigenen Origin. Externe Dienste bindet der Server über
+  Weiterleitungen an: `proxies` in `ddic.json`, der Pfad in `scripts/Video.st`, die Adresse in
+  `PROXY_UPSTREAMS`. Beschreibung: `docs/customizing-de.md`, Abschnitt 11.
+* `/proxy/Video/thumbnail/<ID>/<n>` ruft `<media>/<agent_ID>/thumbnail/<ID>/<n>` ab.
+* `/proxy/Video/stream/<ID>` ruft `<media>/<agent_ID>/stream/<Base64 des Dateipfads>` ab. Der Pfad besteht
+  aus `Volume.mount_path` und `File.relative_path` der ersten aktiven Datei des Videos.
 
 ### 10.12 Authentifizierung (Auth-Proxy)
 

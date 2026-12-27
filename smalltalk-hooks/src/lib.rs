@@ -94,6 +94,11 @@ Object subclass: ApplicationLog [
     ]
 ]
 
+Object subclass: PjlBase64 [
+    "Der Text als UTF-8, in Base64 mit Fuellzeichen."
+    PjlBase64 class >> encode: text [ <primitive: Pjl_Base64_encode> ]
+]
+
 "Eine zerlegte URL. Alle Texte sind dekodiert."
 Object subclass: PjlUrl [
     | scheme host port path parameters fragment |
@@ -389,6 +394,7 @@ fn build_interpreter() -> Result<Interpreter, InterpreterError> {
     interpreter.register_primitive("Pjl_Store_create", Arc::new(store::create))?;
     interpreter.register_primitive("Pjl_Store_patch", Arc::new(store::patch))?;
     interpreter.register_primitive("Pjl_Store_delete", Arc::new(store::delete))?;
+    interpreter.register_primitive("Pjl_Base64_encode", Arc::new(url::base64))?;
     interpreter.register_primitive("Pjl_Url_parse", Arc::new(url::parse))?;
     interpreter.register_primitive("Pjl_Url_build", Arc::new(url::build))?;
     Ok(interpreter)
@@ -489,6 +495,8 @@ enum Receiver {
         base: &'static str,
         mode: &'static str,
     },
+    /// Wie `Record` ohne Aenderungen; die Antwort der Methode ist das Ergebnis.
+    Reader,
     /// Die Klasse selbst.
     Class,
     /// Jeder Satz der Liste im Payload.
@@ -592,6 +600,14 @@ impl SmalltalkHooks {
     }
 
     pub fn has_action(&self, entity: &str, name: &str) -> bool {
+        self.has_method(entity, &format!("action_{name}:"))
+    }
+
+    pub fn has_proxy(&self, entity: &str, name: &str) -> bool {
+        self.has_method(entity, &format!("proxy_{name}:"))
+    }
+
+    fn has_method(&self, entity: &str, method: &str) -> bool {
         let x = self.inner.scripts.read().unwrap();
         let c = x.contains_key(entity);
         if c {
@@ -603,8 +619,8 @@ impl SmalltalkHooks {
             }
         }
         c && x.get(entity).is_some_and(|source| {
-            let r = source.contains(&format!("action_{name}:"));
-            trace!("checking source for action_{name}: -> {r:?}");
+            let r = source.contains(method);
+            trace!("checking source for {method} -> {r:?}");
             r
         })
     }
@@ -764,6 +780,30 @@ impl SmalltalkHooks {
         }
     }
 
+    /// Pfad einer Weiterleitung aus `proxy_<name>:`. `ctx payload` enthaelt die weiteren
+    /// Abschnitte der aufgerufenen Adresse als Texte.
+    pub fn proxy_path(
+        &self,
+        entity: &str,
+        name: &str,
+        record: &serde_json::Value,
+        parameters: &[&str],
+    ) -> Result<String, SmalltalkError> {
+        let parameters = serde_json::json!(parameters);
+        let context = Context {
+            record: Some(record),
+            payload: Some(&parameters),
+            ..Context::new(entity, "proxy", "entity")
+        };
+        let method = format!("proxy_{name}:");
+        match self.call(entity, &method, &context, &Receiver::Reader)? {
+            Value::String(path) => path.to_rust_string().map_err(SmalltalkError::Script),
+            _ => Err(SmalltalkError::Script(format!(
+                "{entity}.{method} muss den Pfad als Text liefern"
+            ))),
+        }
+    }
+
     /// Reagiert das Skript auf mindestens eine der Methoden?
     fn handles(&self, entity: &str, methods: &[&str]) -> bool {
         self.inner.scripts.read().unwrap().contains_key(entity)
@@ -788,6 +828,9 @@ impl SmalltalkHooks {
         source.push_str(&match receiver {
             Receiver::Record { base, mode } => format!(
                 "^PjlEntity pjlResult: (({class} pjlFor: ctx base: {base} mode: '{mode}') {method} ctx) or: ctx"
+            ),
+            Receiver::Reader => format!(
+                "^({class} pjlFor: ctx base: ctx record mode: 'none') {method} ctx"
             ),
             Receiver::Class => format!("^PjlEntity pjlResult: ({class} {method} ctx) or: ctx"),
             Receiver::EachRecord => format!("^{class} pjlReadList: ctx"),

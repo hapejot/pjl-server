@@ -68,6 +68,13 @@ impl Extension for VideoTagFacets {
         Some(("video.tags".into(), crate::status::tags_json()))
     }
 
+    fn status_views(&self) -> Vec<(&'static str, fiori_server::term3270::ViewFactory)> {
+        vec![(
+            "video",
+            fiori_server::term3270::section_view("Tag-Facetten", crate::status::tags_json),
+        )]
+    }
+
     fn routes(&self, app: AppState) -> Router {
         let pool = match app.config.store_pg_url.as_deref().map(build_pool) {
             Some(Ok(pool)) => Some(pool),

@@ -1,5 +1,5 @@
 # Image fuer video-store (Laufzeit, Store: PostgreSQL ueber STORE_PG_URL):
-#   /app/video-runtime   OData-Laufzeitserver (pjl-runtime + Video-Erweiterungen)
+#   /app/video-runtime   OData-Laufzeitserver (pjl-runtime + Trefferzahlen der Tag-Suche)
 #
 # Build-Kontext ist das Workspace-Wurzelverzeichnis (die Crates haengen per
 # path aneinander). Daher wird aus video-store/ heraus mit `context: ..` gebaut.

@@ -253,6 +253,7 @@ Jede Option kann als CLI-Flag oder über die angegebene Umgebungsvariable gesetz
 | `--store-pg-url` | `STORE_PG_URL` | – (SQLite) | PostgreSQL-Verbindung |
 | `--term3270-port` | `TERM3270_PORT` | deaktiviert | Port der optionalen 3270-Statusschnittstelle |
 | `--term3270-bind` | `TERM3270_BIND` | `127.0.0.1` | Lauschadresse der 3270-Schnittstelle |
+| `--proxy-upstream` | `PROXY_UPSTREAMS` | – | Zieldienste der Weiterleitungen als `name=http://host/pfad`, mehrere mit Komma getrennt; ohne Zugangsdaten in der Adresse. Siehe `customizing-de.md`, Abschnitt 11 |
 | `--fiori-root` | `FIORI_ROOT` | – | Optionale Quelle zusätzlicher oder überschreibender Web-Assets (`file://` oder `zip://`); hat Vorrang vor `WEB_ROOT` |
 | `--model-root` | `MODEL_ROOT` | erforderlich | Gemeinsame Quelle für Modell, Skripte und Extensions (`file://` oder `zip://`; Designer nur Dateisystem) |
 

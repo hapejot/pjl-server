@@ -10,6 +10,14 @@ use url::Url;
 
 type ResultValue = Result<Value, Box<dyn Error + Send + Sync>>;
 
+pub(crate) fn base64(_: &Value, args: &[Value]) -> ResultValue {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let [Value::String(text)] = args else {
+        return Err("PjlBase64 encode: Text erwartet".into());
+    };
+    string(&STANDARD.encode(text.to_rust_string()?))
+}
+
 /// `{scheme. host. port. path. parameters. fragment}` oder nil, wenn der Text keine
 /// absolute URL mit Host ist. Benutzer und Kennwort werden verworfen.
 pub(crate) fn parse(_: &Value, args: &[Value]) -> ResultValue {

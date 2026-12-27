@@ -12,7 +12,7 @@ sap.ui.define(["videos/ext/TagSearch"], function (TagSearch) {
         var oVideo = document.getElementById("videoPlayer");
         if (!oVideo || !sId) { return; }
         oVideo.onended = function () { TagSearch.playNext(sId); };
-        var sSrc = "/ext/video/stream/" + sId;
+        var sSrc = "/proxy/Video/stream/" + sId;
         if (oVideo.getAttribute("src") !== sSrc) {
             oVideo.setAttribute("src", sSrc);
             oVideo.load();

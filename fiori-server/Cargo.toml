@@ -21,6 +21,7 @@ script-hooks = { version = "0.1.0", path = "../script-hooks" }
 smalltalk-hooks = { version = "0.1.0", path = "../smalltalk-hooks" }
 odata_yaml_store = { version = "0.1.0", path = "../odata-yaml-store" }
 postgres-relational-store = { version = "0.1.0", path = "../postgres-relational-store" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
 quick-xml = { version = "0.42.0", features = ["serde", "serialize"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"

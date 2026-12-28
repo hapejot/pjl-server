@@ -687,7 +687,8 @@ pub(crate) fn list_views_settings(
     out
 }
 
-/// Designer-Konfiguration plus Spalten aus den Erweiterungen (`Extension::list_columns`).
+/// Designer-Konfiguration plus Spalten und Buttons aus den Erweiterungen
+/// (`Extension::list_columns`, `Extension::list_actions`).
 fn list_control_configuration_with_extensions(
     state: &AppState,
     app_id: &str,
@@ -734,6 +735,9 @@ fn list_control_configuration_with_extensions(
                 }
             }
         }
+    }
+    if let Some(actions) = crate::extension::list_actions(&state.extensions, entity) {
+        config["@com.sap.vocabularies.UI.v1.LineItem"]["actions"] = actions;
     }
     config
 }

@@ -15,6 +15,7 @@ futures-util = "0.3.32"
 handlebars = "6.3"
 mime_guess = "2"
 percent-encoding = "2"
+jq-sandbox = { version = "0.1.0", path = "../jq-sandbox" }
 multer = "3.1.0"
 odata = { version = "0.1.0", path = "../odata" }
 script-hooks = { version = "0.1.0", path = "../script-hooks" }

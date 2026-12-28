@@ -34,6 +34,7 @@ pub mod entity_spec;
 pub mod package;
 /// Beziehungen zwischen Entitaeten.
 pub mod relationship;
+pub mod json_import;
 pub mod system_user;
 pub mod value_list;
 

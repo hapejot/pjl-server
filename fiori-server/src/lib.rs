@@ -20,6 +20,7 @@ pub mod ddic_store;
 pub mod extension;
 pub mod flp;
 pub mod hook;
+pub mod json_import;
 pub mod overlay;
 pub mod proxy;
 pub mod repo_serve;

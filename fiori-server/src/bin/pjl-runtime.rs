@@ -12,8 +12,13 @@ use fiori_server::server;
 use tracing::{error, info};
 use tracing_subscriber::{EnvFilter, fmt, prelude::*};
 
+fn main() -> std::process::ExitCode {
+    // JQ-Skripte laufen in einem Kindprozess desselben Binaries (siehe `jq_sandbox`).
+    jq_sandbox::run_if_child().unwrap_or_else(serve)
+}
+
 #[tokio::main]
-async fn main() -> std::process::ExitCode {
+async fn serve() -> std::process::ExitCode {
     tracing_subscriber::registry()
         .with(fmt::layer())
         .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))

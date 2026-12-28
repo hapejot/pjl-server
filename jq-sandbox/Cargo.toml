@@ -1,0 +1,17 @@
+[package]
+name = "jq-sandbox"
+version = "0.1.0"
+edition = "2024"
+description = "Fuehrt JQ-Skripte (jaq) in einem abgeschotteten Kindprozess aus."
+
+[dependencies]
+jaq-all = { version = "0.4", default-features = false, features = ["std-all"] }
+serde_json = "1.0"
+thiserror = "2.0.20"
+tokio = { version = "1.52.3", features = ["io-util", "process", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rlimit = "0.12"
+
+[dev-dependencies]
+tokio = { version = "1.52.3", features = ["macros", "rt-multi-thread"] }

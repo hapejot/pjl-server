@@ -14,7 +14,7 @@ fn dictionary() -> Value {
         "packages": [{"name": "test"}],
         "entities": [
             {"name": "Account", "package": "test", "type_name_plural": "Accounts",
-             "fields": [atom("name", "Edm.String")]},
+             "fields": [atom("name", "Edm.String"), atom("city", "Edm.String")]},
             {"name": "Order", "package": "test", "type_name_plural": "Orders",
              "list_views": [
                 {"name": "short", "role": "sales", "columns": ["title"]},
@@ -214,12 +214,6 @@ async fn invalid_input_is_rejected() {
         let error = set(&f.store, field, patch).await.unwrap_err();
         assert!(error.contains(message), "{field}: {error}");
     }
-    let error = f
-        .store
-        .create_entity(super::FIELDS, &json!({"field": "title"}))
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("ergeben sich"), "{error}");
     let before = &dictionary()["entities"][1];
     assert_eq!(f.order()["list_views"], before["list_views"]);
 }
@@ -345,6 +339,304 @@ fn settings_of_unknown_fields_are_kept() {
     assert_eq!(entities[1]["list_views"], base["entities"][1]["list_views"]);
 }
 
+async fn add_path(store: &DdicStore, path: &str) -> Result<Value, String> {
+    let id = order_id(store).await;
+    store
+        .create_entity(super::FIELDS, &json!({"entity_ID": id, "field": path}))
+        .await
+        .map(|r| serde_json::to_value(r).unwrap())
+        .map_err(|e| e.to_string())
+}
+
+fn default_columns(order: &Value) -> Value {
+    order["list_views"][1]["columns"].clone()
+}
+
+#[tokio::test]
+async fn path_rows_become_columns_and_filters() {
+    let f = Fixture::new();
+    let row = add_path(&f.store, " account/name ").await.unwrap();
+    assert_eq!(row["column_pos"], 3);
+    let row = find(&f.store, super::FIELDS, "field", "account/name").await;
+    assert_eq!(row["label"], "Kunde / name");
+    assert_eq!(row["own_row"], true);
+    assert_eq!(row["owner"], "Order");
+    set(
+        &f.store,
+        "account/name",
+        json!({"width": "8em", "filter_pos": 1}),
+    )
+    .await
+    .unwrap();
+    let order = f.order();
+    assert_eq!(
+        default_columns(&order)[2],
+        json!({"field": "account/name", "width": "8em"})
+    );
+    assert_eq!(
+        order["selection_fields"],
+        json!(["account/name", "account", "title"])
+    );
+
+    f.store
+        .delete_entity(super::FIELDS, &key(&row))
+        .await
+        .unwrap();
+    let order = f.order();
+    assert_eq!(default_columns(&order).as_array().unwrap().len(), 2);
+    assert_eq!(order["selection_fields"], json!(["account", "title"]));
+}
+
+#[tokio::test]
+async fn invalid_paths_are_rejected() {
+    let f = Fixture::new();
+    for (path, message) in [
+        ("title", "kein Pfad"),
+        ("account/nope", "'nope' gibt es in 'Account' nicht"),
+        ("nope/name", "'nope' gibt es in 'Order' nicht"),
+        ("title/name", "keine Verknüpfung"),
+        ("account/_Orders", "eine Sammlung"),
+        ("account/_Orders/title", "Über eine Sammlung"),
+        ("account/", "gibt es in 'Account' nicht"),
+    ] {
+        let error = add_path(&f.store, path).await.unwrap_err();
+        assert!(error.contains(message), "{path}: {error}");
+    }
+    add_path(&f.store, "account/name").await.unwrap();
+    let error = add_path(&f.store, "account/name").await.unwrap_err();
+    assert!(error.contains("schon eine Zeile"), "{error}");
+    let error = set(&f.store, "account/name", json!({"filter_default": "x"}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("vorbelegen"), "{error}");
+
+    // Zeilen eigener Felder bleiben, und ihr Name steht im Abschnitt "Fields".
+    let error = set(&f.store, "title", json!({"field": "account/name"}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("nicht aendern"), "{error}");
+}
+
+/// Die Oberflaeche loescht nur Pfadzeilen, die Entitaet selbst aber samt allen Zeilen.
+#[tokio::test]
+async fn only_path_rows_can_be_deleted_on_their_own() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let f = Fixture::new();
+    add_path(&f.store, "account/name").await.unwrap();
+    let store = std::sync::Arc::new(DdicStore::open(&f.store.path).unwrap());
+    let row = |field: &'static str| find(&store, super::FIELDS, "field", field);
+    let targets = [
+        (super::FIELDS, row("title").await, 409),
+        (super::FIELDS, row("account/name").await, 204),
+        (
+            "EntitySet",
+            find(&store, "EntitySet", "name", "Order").await,
+            204,
+        ),
+    ];
+    let router = crate::srv::router().with_state(crate::AppState::designer(store.clone()));
+    for (set, row, status) in targets {
+        let request = Request::delete(format!("/{set}({})", row["ID"].as_str().unwrap()));
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{set}: {row}");
+    }
+}
+
+/// Audit-Felder ergaenzt die Laufzeit erst beim Laden, sie stehen nicht in `ddic.json`.
+#[tokio::test]
+async fn audit_fields_can_be_columns_and_filters() {
+    let f = Fixture::new();
+    for (pos, field) in spec::system_user::audit_fields().iter().enumerate() {
+        let patch = json!({"column_pos": pos + 3, "filter_pos": pos + 3});
+        set(&f.store, field.name(), patch).await.unwrap();
+    }
+    for path in ["account/ChangedAt", "account/CreatedBy", "Owner/fullname"] {
+        add_path(&f.store, path).await.unwrap();
+        set(&f.store, path, json!({"filter_pos": 1})).await.unwrap();
+    }
+    let row = find(&f.store, super::FIELDS, "field", "Owner/fullname").await;
+    assert_eq!(row["label"], "Owner / Full Name");
+    let id = order_id(&f.store).await;
+    let column = json!({"entity_ID": id, "view": "short", "field": "CreatedAt"});
+    f.store
+        .create_entity(super::VIEW_COLUMNS, &column)
+        .await
+        .unwrap();
+    let order = f.order();
+    assert_eq!(default_columns(&order).as_array().unwrap().len(), 10);
+    assert!(!order["fields"].to_string().contains("CreatedAt"));
+
+    let error = add_path(&f.store, "Owner/nope").await.unwrap_err();
+    assert!(error.contains("in 'SystemUser' nicht"), "{error}");
+    let entities = all(&f.store, "EntitySet").await;
+    assert_eq!(entities.len(), 2, "SystemUser gehoert nicht zum Modell");
+}
+
+/// Fuehrt das Modell den Benutzer selbst, gelten auch dessen eigene Felder.
+#[tokio::test]
+async fn audit_paths_reach_fields_of_an_own_system_user() {
+    let f = Fixture::new();
+    let entities = all(&f.store, "EntitySet").await;
+    let package = &entities[0]["package_ID"];
+    let user = json!({"name": "SystemUser", "title": "Benutzer", "package_ID": package});
+    let user = f.store.create_entity("EntitySet", &user).await.unwrap();
+    // `name` legt der Designer mit der Entitaet an.
+    let field = json!({"entity_ID": user.id(), "name": "department", "label": "Abteilung",
+        "edm_type": "Edm.String"});
+    f.store.create_entity("FieldSet", &field).await.unwrap();
+    for path in ["Owner/department", "Owner/name", "Owner/fullname"] {
+        add_path(&f.store, path).await.unwrap();
+        set(&f.store, path, json!({"column_pos": 1})).await.unwrap();
+    }
+}
+
+/// Ueber eine Sammlung sind nur direkte Felder moeglich, und nur als Spalte.
+#[tokio::test]
+async fn paths_over_a_collection_are_columns_only() {
+    let f = Fixture::new();
+    let accounts = all(&f.store, "EntitySet").await;
+    let account = accounts.iter().find(|e| e["name"] == "Account").unwrap();
+    let create = |path: &str| json!({"entity_ID": account["ID"], "field": path});
+    for path in [
+        "_Orders/account",
+        "_Orders/status",
+        "_Orders/account/name",
+        "_Orders/CreatedBy",
+    ] {
+        let error = f
+            .store
+            .create_entity(super::FIELDS, &create(path))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("Über eine Sammlung"), "{error}");
+    }
+    let row = f
+        .store
+        .create_entity(super::FIELDS, &create("_Orders/title"))
+        .await
+        .unwrap();
+    let error = f
+        .store
+        .patch_entity(
+            super::FIELDS,
+            &EntityKey::new_active(row.id().to_string()),
+            &json!({"filter_pos": 1}),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("kein Filter"), "{error}");
+}
+
+/// Eine neue Zeile entsteht leer; ohne Pfad oder Angaben entfaellt sie beim Sichern.
+#[tokio::test]
+async fn empty_rows_last_until_save() {
+    let f = Fixture::new();
+    let id = order_id(&f.store).await;
+    let baseline = f.store.snapshot();
+    let working = f.store.fork();
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let row = working
+            .create_entity(super::FIELDS, &json!({"entity_ID": id}))
+            .await
+            .unwrap();
+        keys.push(EntityKey::new_active(row.id().to_string()));
+    }
+    let patch = json!({"field": "account/name"});
+    working
+        .patch_entity(super::FIELDS, &keys[0], &patch)
+        .await
+        .unwrap();
+    let error = working
+        .patch_entity(super::FIELDS, &keys[1], &patch)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("schon eine Zeile"), "{error}");
+    let names: Vec<Value> = all(&working, super::FIELDS)
+        .await
+        .into_iter()
+        .filter(|r| r["entity_ID"] == id.as_str())
+        .map(|r| r["field"].clone())
+        .collect();
+    assert_eq!(names[2], "account/name", "hinter den belegten Zeilen");
+    f.store.save_session(&baseline, &working).unwrap();
+    assert_eq!(
+        default_columns(&f.order())[2],
+        json!({"field": "account/name"})
+    );
+    let own = all(&f.store, super::FIELDS).await;
+    assert_eq!(own.iter().filter(|r| r["own_row"] == true).count(), 1);
+}
+
+/// Pfade folgen Umbenennungen auf dem ganzen Weg, auch in anderen Entitaeten und nach einem
+/// erneuten Oeffnen.
+#[tokio::test]
+async fn paths_follow_renamed_and_deleted_parts() {
+    let f = Fixture::new();
+    let id = order_id(&f.store).await;
+    add_path(&f.store, "account/city").await.unwrap();
+    let column = json!({"entity_ID": id, "view": "short", "field": "account/city", "order": 2});
+    f.store
+        .create_entity(super::VIEW_COLUMNS, &column)
+        .await
+        .unwrap();
+    let store = DdicStore::open(&f.store.path).unwrap();
+    let paths = || {
+        let order = f.order();
+        (
+            order["list_views"][0]["columns"][1]["field"].clone(),
+            order["list_views"][1]["columns"][2]["field"].clone(),
+        )
+    };
+    let fields = all(&store, "FieldSet").await;
+    let city = fields
+        .iter()
+        .find(|r| r["name"] == "city" && r["entity_ID"] != id.as_str())
+        .unwrap();
+    store
+        .patch_entity("FieldSet", &key(city), &json!({"name": "town"}))
+        .await
+        .unwrap();
+    assert_eq!(paths(), (json!("account/town"), json!("account/town")));
+
+    let relation = all(&store, "RelationSet").await.remove(0);
+    store
+        .patch_entity(
+            "RelationSet",
+            &key(&relation),
+            &json!({"target_field": "customer"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(paths(), (json!("customer/town"), json!("customer/town")));
+
+    // Ein geleerter Name in der Sitzung trennt den Pfad nicht vom Feld.
+    let baseline = store.snapshot();
+    let working = store.fork();
+    for new in [json!(null), json!("place")] {
+        working
+            .patch_entity("FieldSet", &key(city), &json!({"name": new}))
+            .await
+            .unwrap();
+    }
+    store.save_session(&baseline, &working).unwrap();
+    assert_eq!(paths(), (json!("customer/place"), json!("customer/place")));
+
+    store
+        .delete_entity("RelationSet", &key(&relation))
+        .await
+        .unwrap();
+    let order = f.order();
+    assert_eq!(order["list_views"][0]["columns"], json!(["title"]));
+    assert_eq!(default_columns(&order), json!(["title"]));
+}
+
 /// Alle Dictionaries des Repositorys behalten beim Lesen und Schreiben ihre Listenangaben.
 #[test]
 fn repository_dictionaries_survive_a_round_trip() {
@@ -362,6 +654,8 @@ fn repository_dictionaries_survive_a_round_trip() {
         let mut sets = project(&base);
         super::super::link_value_helps(&mut sets).unwrap();
         super::super::prepare_save(&mut sets).unwrap();
+        // Auch mehrstufige Pfade ueber Sammlungen (video-store) verhindern das Sichern nicht.
+        super::super::build(&base, &sets).unwrap_or_else(|e| panic!("{name}: {e}"));
         let entities = EntitySet(&BuildContext::new(&base, &sets)).build().unwrap();
         for (new, old) in entities.iter().zip(base["entities"].as_array().unwrap()) {
             for key in ["list_views", "selection_fields", "filter_defaults"] {
@@ -373,9 +667,9 @@ fn repository_dictionaries_survive_a_round_trip() {
     assert!(checked > 10);
 }
 
-/// Zeilen lassen sich in der Oberflaeche nur aendern, und die Tabelle laedt sich danach neu.
+/// Loeschen und den Pfad aendern geht nur in eigenen Zeilen, und die Tabelle laedt sich neu.
 #[tokio::test]
-async fn metadata_describes_a_fixed_reloading_table() {
+async fn metadata_describes_own_rows_and_reloading() {
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
 
@@ -399,16 +693,22 @@ async fn metadata_describes_a_fixed_reloading_table() {
             .1;
         rest.split_once(end).unwrap().0.to_string()
     };
-    for (set, editable) in [("EntityListFieldSet", false), ("EntityViewColumnSet", true)] {
+    for (set, deletable) in [
+        ("EntityListFieldSet", "Path=\"own_row\""),
+        ("EntityViewColumnSet", "Bool=\"true\""),
+    ] {
         let capabilities = block(
             &format!("Target=\"Service.EntityContainer/{set}\">"),
             "</Annotations>",
         );
-        for property in ["Insertable", "Deletable"] {
-            let expected = format!("Property=\"{property}\" Bool=\"{editable}\"");
+        for (property, value) in [("Insertable", "Bool=\"true\""), ("Deletable", deletable)] {
+            let expected = format!("Property=\"{property}\" {value}");
             assert!(capabilities.contains(&expected), "{set}: {capabilities}");
         }
     }
+    assert!(body.contains(
+        "Target=\"Service.EntityListField/field\"><Annotation Term=\"Common.FieldControl\" Path=\"field_control\"/>"
+    ));
     let navigation = block("<NavigationProperty Name=\"_ListFields\"", ">");
     assert!(navigation.contains("Partner=\"entity\""), "{navigation}");
     let annotations = block(

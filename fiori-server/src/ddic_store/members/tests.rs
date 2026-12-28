@@ -77,6 +77,19 @@ async fn members_match_their_usage() {
         names(&store, "Order", "column").await,
         ["account", "day", "note", "partner", "status", "title"]
     );
+    let paths = names(&store, "Order", "path").await;
+    assert!(paths.contains(&"account/name".to_string()), "{paths:?}");
+    assert!(!paths.iter().any(|p| p.starts_with("status/")), "{paths:?}");
+    let columns = names(&store, "Order", "view_column").await;
+    assert!(
+        columns.contains(&"title".to_string()) && columns.contains(&"account/name".to_string())
+    );
+    // Ueber eine Sammlung nur einfache Felder: Verknuepfungen zeigt Fiori dort nicht an.
+    let paths = names(&store, "Account", "path").await;
+    assert!(paths.contains(&"_Orders/title".to_string()), "{paths:?}");
+    for hidden in ["_Orders/account", "_Orders/status"] {
+        assert!(!paths.contains(&hidden.to_string()), "{hidden}");
+    }
     assert_eq!(
         names(&store, "Order", "property").await,
         [

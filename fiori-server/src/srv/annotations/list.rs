@@ -2,7 +2,7 @@ use super::{Annotation, Collection, PropertyValue, Record, target_key_of};
 use crate::srv::app_entity_names;
 use serde_json::{Value, json};
 use spec::data_dictionary::DataDictionary;
-use spec::{EntitySpec, FieldSpec, ListColumn};
+use spec::{EntitySpec, FieldPath, FieldSpec, ListColumn};
 use tracing::info;
 
 /// Listenannotationen einer Entität.
@@ -89,6 +89,7 @@ fn line_item(
     for column in columns {
         let column_name = column.field();
 
+        let target = path_target(ddic, x, column_name);
         let lookup = x.field_by_name(column_name).and_then(|f| f.lookup_entity());
 
         let record = match lookup {
@@ -118,16 +119,24 @@ fn line_item(
                 x.primary_key_name(),
             ),
             // Fallback for all other cases: regular data field or eventually a link
-            None => data_field(column_name, is_link_atom(x, column_name)),
+            None => match target {
+                Some(target) => path_field(ddic, target, column_name),
+                None => data_field(column_name, is_link_atom(x, column_name)),
+            },
         };
-        let record = if !column_name.contains('/') {
-            record.add(PropertyValue::new("Label").string(format!(
-                "{{@i18n>{}.{}}}",
-                x.name(),
-                column_name
-            )))
-        } else {
-            record
+        // Einfache Felder hinter einem Pfad beschriftet Fiori selbst mit deren `Common.Label`. Bei
+        // einer Verknuepfung waere das die Beschriftung des Titelfelds.
+        let label_of = match target {
+            Some(target) if target.field.lookup_entity().is_some() => {
+                Some((target.entity.name(), target.field.name()))
+            }
+            _ if column_name.contains('/') => None,
+            _ => Some((x.name(), column_name)),
+        };
+        let record = match label_of {
+            Some((entity, field)) => record
+                .add(PropertyValue::new("Label").string(format!("{{@i18n>{entity}.{field}}}"))),
+            None => record,
         };
         let record = match column.priority() {
             Some(priority) => record.annotation(
@@ -198,6 +207,14 @@ fn column_record_key(
         } if name == col => Some(entity.as_str()),
         _ => None,
     });
+    if let Some(target) = path_target(ddic, x, col) {
+        let record = if is_link_atom(target.entity, target.field.name()) {
+            "DataFieldWithUrl"
+        } else {
+            "DataField"
+        };
+        return stable_column_key(record, &path_value(ddic, target, col), None);
+    }
     match lookup {
         Some(entity) if app_entities.iter().any(|a| a == entity) => stable_column_key(
             "DataFieldWithIntentBasedNavigation",
@@ -213,6 +230,29 @@ fn column_record_key(
         None if is_link_atom(x, col) => stable_column_key("DataFieldWithUrl", col, None),
         None => stable_column_key("DataField", col, None),
     }
+}
+
+/// Ziel einer Spalte, die ein Feld einer verknuepften Entitaet zeigt (`account/city`).
+fn path_target<'a>(ddic: &'a DataDictionary, x: &EntitySpec, col: &str) -> Option<FieldPath<'a>> {
+    if !col.contains('/') {
+        return None;
+    }
+    ddic.resolve_path(x.name(), col).ok()
+}
+
+/// Angezeigter Wert eines Pfads: das Feld selbst, bei einer Verknuepfung deren Titel.
+fn path_value(ddic: &DataDictionary, target: FieldPath, col: &str) -> String {
+    match target.field.lookup_entity() {
+        Some(entity) => lookup_value_path(ddic, entity, col),
+        None => col.to_string(),
+    }
+}
+
+fn path_field(ddic: &DataDictionary, target: FieldPath, col: &str) -> Record {
+    data_field(
+        &path_value(ddic, target, col),
+        is_link_atom(target.entity, target.field.name()),
+    )
 }
 
 /// Angezeigter Wert einer Lookup-Spalte: Titel des Ziels, ohne Titelfeld der Fremdschluessel.

@@ -142,3 +142,53 @@ fn invalid_name_and_empty_columns_are_rejected() {
             .contains("keine Spalten")
     );
 }
+
+#[test]
+fn paths_to_fields_of_related_entities_are_valid_columns() {
+    // Video.agent einwertig, Agent._Videos und Video._Tags Sammelnavigationen.
+    for ok in [
+        "agent/name",
+        "_Tags/name",
+        "_Tags/video/agent/name",
+        "_Tags/video",
+    ] {
+        let d = ddic(vec![ListView::new("default", &["name", ok])]);
+        assert_eq!(d.validate_list_views(), Ok(()), "{ok}");
+    }
+    for (bad, message) in [
+        ("agent/nope", "'nope' existiert nicht in 'Agent'"),
+        ("nope/name", "'nope' existiert nicht in 'Video'"),
+        ("name/agent", "'name' in 'Video' ist keine Verknuepfung"),
+        ("agent/_Videos", "Sammelnavigation"),
+        ("agent/", "existiert nicht"),
+        ("/name", "existiert nicht"),
+    ] {
+        let d = ddic(vec![ListView::new("default", &[bad])]);
+        let err = d.validate_list_views().unwrap_err();
+        assert!(err.contains(message), "{bad}: {err}");
+    }
+}
+
+#[test]
+fn filter_paths_must_lead_to_one_value() {
+    let check = |path: &str| {
+        let mut d = ddic(vec![]);
+        for entity in &mut d.entities {
+            if entity.name() == "Tag" {
+                entity.set_selection_fields(vec!["name".into(), path.into()]);
+            }
+        }
+        d.validate_filter_paths()
+    };
+    for ok in ["video/name", "video/agent", "video/agent/name"] {
+        assert_eq!(check(ok), Ok(()), "{ok}");
+    }
+    for (bad, message) in [
+        ("video/nope", "'nope' existiert nicht in 'Video'"),
+        ("video/_Tags/name", "Sammlung"),
+        ("video/_Tags", "Sammlung"),
+    ] {
+        let err = check(bad).unwrap_err();
+        assert!(err.contains(message), "{bad}: {err}");
+    }
+}

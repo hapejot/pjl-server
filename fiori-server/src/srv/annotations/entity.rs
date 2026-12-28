@@ -101,6 +101,16 @@ impl Annotations {
                 let is_to_one = x.fields().any(|f| {
                     matches!(f, FieldSpec::Lookup { name, collection: false, .. } if name == field)
                 });
+                let target = field
+                    .contains('/')
+                    .then(|| ddic.resolve_path(x.name(), field).ok())
+                    .flatten()
+                    .and_then(|target| target.field.lookup_entity());
+                if let Some(target) = target {
+                    // `account/owner` -> `account/owner_ID`
+                    paths = paths.add_property_path(ddic.fk_column(target, field));
+                    continue;
+                }
                 let path = match x.fields().find_map(|f| match f {
                     FieldSpec::Lookup {
                         name,

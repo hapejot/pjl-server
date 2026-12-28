@@ -555,6 +555,18 @@ impl FieldSpec {
     }
 }
 
+/// Tabelle, in der neben den Saetzen des Stores auch vom Benutzer angelegte stehen.
+/// Loeschen und das Feld `field` aendern geht nur bei den letzteren.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnRows {
+    /// Eingabefeld, das bei Saetzen des Stores schreibgeschuetzt ist.
+    pub field: String,
+    /// `Edm.Boolean`: vom Benutzer angelegt.
+    pub flag: String,
+    /// `Edm.Byte` mit dem Wert von `Common.FieldControl` fuer `field`.
+    pub control: String,
+}
+
 /// Application-level entity specification — describes an entity's own fields and UI layout.
 ///
 /// Entities may be introduced by `Relationship` declarations without an explicit `EntitySpec`.
@@ -642,10 +654,10 @@ pub struct EntitySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) primary_key: Option<String>,
 
-    /// Die Saetze legt der Store an. Die Oberflaeche bietet weder Anlegen noch Loeschen an.
+    /// Ein Teil der Saetze stammt vom Store, siehe [`OwnRows`].
     /// Nur im Metamodell des Designers, nicht Teil von `ddic.json`.
     #[serde(skip)]
-    pub(crate) fixed_rows: bool,
+    pub(crate) own_rows: Option<OwnRows>,
 
     /// Anlegen und Loeschen in der ersten Tabelle laedt die zweite neu (Sammelnavigationen).
     /// Nur im Metamodell des Designers, nicht Teil von `ddic.json`.
@@ -1303,14 +1315,14 @@ impl EntitySpec {
             audited: true,
             ui: None,
             primary_key: None,
-            fixed_rows: false,
+            own_rows: None,
             table_side_effects: vec![],
         }
     }
 
-    /// Anlegen und Loeschen in der Oberflaeche abschalten (siehe `EntitySpec::fixed_rows`).
-    pub fn with_fixed_rows(mut self) -> Self {
-        self.fixed_rows = true;
+    /// Nur vom Benutzer angelegte Saetze sind loeschbar (siehe [`OwnRows`]).
+    pub fn with_own_rows(mut self, own_rows: OwnRows) -> Self {
+        self.own_rows = Some(own_rows);
         self
     }
 
@@ -1319,9 +1331,9 @@ impl EntitySpec {
         &self.table_side_effects
     }
 
-    /// `true`, wenn der Store die Saetze selbst anlegt.
-    pub fn fixed_rows(&self) -> bool {
-        self.fixed_rows
+    /// Regel fuer Entitaeten, deren Saetze teils der Store anlegt.
+    pub fn own_rows(&self) -> Option<&OwnRows> {
+        self.own_rows.as_ref()
     }
 
     /// Macht ein Atom-Feld zum Primaerschluessel (siehe `EntitySpec::primary_key`).

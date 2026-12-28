@@ -111,13 +111,17 @@ Die festen Katalog-Sets (z. B. EDM-Typen, Prioritäten und Platzierungen) werden
 
 **Liste einer Entität**
 
-Der Abschnitt „List“ einer Entität enthält für jedes Feld genau eine Zeile, auch für Verknüpfungen, Komponenten- und Audit-Felder. Anlegen und Löschen gibt es dort nicht.
+Der Abschnitt „List“ einer Entität enthält für jedes Feld genau eine Zeile, auch für Verknüpfungen, Komponenten- und Audit-Felder. Diese Zeilen lassen sich nicht löschen. „Anlegen“ ergänzt eine Zeile für ein Feld einer verknüpften Entität.
 
 - „Column“ und „Filter“ sind Positionen ab 1. Leer heißt: nicht angezeigt. Ist eine Position belegt, rücken die übrigen Zeilen nach hinten. Beim Sichern werden die Positionen lückenlos nummeriert.
 - Eine Vorbelegung („Filter Default“) ist auch ohne Filterposition zulässig, aber nur für eigene Felder. Felder mit Einheit (Measures) können kein Filter sein.
+- Felder verknüpfter Entitäten gibt man als Pfad an, z. B. `account/city`. Die Wertehilfe bietet die Felder direkt verknüpfter Entitäten an, längere Pfade (`account/owner/city`) tippt man ein. Jeder Schritt wird geprüft. Endet der Pfad auf einer Verknüpfung, zeigt die Spalte deren Titel.
+- Eine neue Pfadzeile wird die letzte Spalte. Sie lässt sich wie jede Spalte verschieben, auch als Filter verwenden und wieder löschen. Ohne Position und andere Angaben entfällt sie beim Sichern.
+- Über eine Sammlung (`_Orders/title`) lassen sich nur einfache Felder der direkt verknüpften Entität anzeigen. Solche Spalten zeigen alle Werte in einer Zelle, sie sind weder sortierbar noch als Filter zulässig. Längere Pfade über Sammlungen, die schon in `ddic.json` stehen, bleiben erhalten; Fiori zeigt sie nicht an.
+- Pfade folgen Umbenennungen von Feldern und Verknüpfungen, auch in anderen Entitäten. Wird ein Teil des Pfads gelöscht, entfällt die Zeile.
 - Wird ein Feld umbenannt, behält es seine Angaben. Wird es gelöscht, entfallen sie, auch in weiteren Ansichten.
 - Angaben zu Feldern, die der Designer nicht kennt, erscheinen mit der Beschriftung „(unbekanntes Feld)“ und bleiben erhalten, bis sie geleert werden.
-- „Additional List Views“ enthält die Spalten weiterer Ansichten. Eine Ansicht besteht, solange eine Spalte sie nennt. Filter gelten für alle Ansichten.
+- „Additional List Views“ enthält die Spalten weiterer Ansichten, ebenfalls mit Feldern oder Pfaden. Eine Ansicht besteht, solange eine Spalte sie nennt. Filter gelten für alle Ansichten.
 - `role` einer Ansicht zeigt der Designer nicht an, der Wert bleibt in `ddic.json` erhalten.
 
 Für einen Multiline-Abschnitt, dessen besondere Darstellung erhalten bleiben soll, wird in `EntityFacetSet` eine Facette mit `facet` gleich dem Feldnamen, optionalem `title` und gewünschtem `order` angelegt. In `EntityFacetFieldSet` wird dafür kein Kinddatensatz angelegt; so bleibt es ein eigener Langtext-Abschnitt statt einer normalen Feldgruppe.

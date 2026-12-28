@@ -77,6 +77,13 @@ pub async fn run_with(
         &base,
         sources.ext.as_ref().map(|d| d.repo.clone()),
     )));
+    if config.json_import {
+        extensions.push(Arc::new(crate::json_import::service::JsonImportExtension::new(
+            &base,
+            jq_sandbox::Sandbox::current_exe(jq_sandbox::Limits::default())
+                .context("cannot locate the server binary for JQ scripts")?,
+        )));
+    }
     let mut designer_store = None;
     let (inner, sqlite) = if config.designer {
         // Designer: Metamodell als Basis, Daten aus `ddic.json` (nur Dateisystem).
@@ -423,6 +430,11 @@ fn load_dictionary(
     };
     let mut ddic: DataDictionary = serde_json::from_value(value)
         .with_context(|| format!("'{}' is not a valid data dictionary", file.label))?;
+    // Vor der Benutzerverwaltung, damit auch diese Entitaet Audit-Felder bekommt.
+    if config.json_import {
+        ddic.inject_json_import()
+            .map_err(|e| anyhow::anyhow!("'{}': {e}", file.label))?;
+    }
     // Benutzerverwaltung direkt nach dem Einlesen (nur im Speicher).
     ddic.inject_system_user();
     let mut ddic = match &sources.overlay {

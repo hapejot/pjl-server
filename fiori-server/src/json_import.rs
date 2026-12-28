@@ -8,6 +8,7 @@
 
 pub mod match_fields;
 mod references;
+pub mod service;
 mod values;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -19,14 +20,13 @@ use odata::query::{BinOp, Expr, ODataQuery};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use spec::data_dictionary::DataDictionary;
+use spec::json_import::JSON_IMPORT;
 use spec::system_user::{SYSTEM_USER, fk_column, is_read_only_audit_field};
 use spec::{EntitySpec, system_user};
 
 use match_fields::{MatchField, Transform};
 use references::References;
 
-/// Name der Entitaet mit den Importdefinitionen.
-pub const JSON_IMPORT: &str = "JsonImport";
 /// So viele Fehler nennt der Bericht einzeln, gezaehlt werden alle.
 const MAX_ERRORS: usize = 100;
 
@@ -196,16 +196,22 @@ async fn active_records(
     schema: &Schema,
     set: &str,
 ) -> Result<Vec<DataRecord>, StoreError> {
-    let mut query = ODataQuery::new();
     let drafts = schema.set(set).is_ok_and(|set| set.draft_enabled);
-    if drafts {
-        query = query.filter(Expr::BinaryOp {
-            op: BinOp::Eq,
-            left: Box::new(Expr::Identifier("IsActiveEntity".into())),
-            right: Box::new(Expr::Bool(true)),
-        });
-    }
+    let query = if drafts {
+        active_only()
+    } else {
+        ODataQuery::new()
+    };
     store.get_collection(set, &query).await
+}
+
+/// Ohne diesen Filter verdeckt ein offener Entwurf den aktiven Satz.
+fn active_only() -> ODataQuery {
+    ODataQuery::new().filter(Expr::BinaryOp {
+        op: BinOp::Eq,
+        left: Box::new(Expr::Identifier("IsActiveEntity".into())),
+        right: Box::new(Expr::Bool(true)),
+    })
 }
 
 /// Prueft eine Definition vor dem Sichern: Ziel, Abgleichfelder und Skript.

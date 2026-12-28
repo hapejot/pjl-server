@@ -1337,6 +1337,33 @@ impl DataDictionary {
         &self.converted_value_fields
     }
 
+    /// Ergaenzt das Dictionary um die Importdefinitionen: Entitaet `JsonImport` und ihre
+    /// App. Muss vor [`Self::inject_system_user`] laufen. Nur im Speicher.
+    ///
+    /// Anders als `SystemUser` darf das Modell die Entitaet nicht selbst deklarieren.
+    pub fn inject_json_import(&mut self) -> Result<(), String> {
+        use crate::json_import as ji;
+
+        if self.entities.iter().any(|e| e.name == ji::JSON_IMPORT) {
+            return Err(format!(
+                "Entitaet '{}' ist fuer den JSON-Import reserviert",
+                ji::JSON_IMPORT
+            ));
+        }
+        let package = crate::system_user::PACKAGE;
+        self.add_package(Package::new(package));
+        self.entities.push(ji::entity(package));
+        self.apps.push(App::new(
+            "jsonimports".into(),
+            "Json Imports".into(),
+            ji::JSON_IMPORT.into(),
+            Some("Import Json Data".into()),
+            Some("sap-icon://upload".into()),
+            Package::new(package),
+        ));
+        Ok(())
+    }
+
     /// Ergaenzt das Dictionary um die Benutzerverwaltung: Entitaet `SystemUser`,
     /// Audit-Felder (`Owner`, `CreatedBy`, `ChangedBy`, `CreatedAt`, `ChangedAt`)
     /// auf jeder Entitaet und die App fuer `SystemUser`.

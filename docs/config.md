@@ -252,6 +252,16 @@ Der Austausch läuft über das gemeinsame Volume `export`. Der Runtime-Container
 
 `fiori-server/src/extension.rs`: Ein Binary kann `Extension`s einreichen, um zusätzliche Routen, UI5-Pfade, Object-Page-Sections und Listenspalten zu ergänzen. Das ist Code, keine Konfigurationsdatei.
 
+## 7. JSON-Import
+
+Mit `JSON_IMPORT=1` ergänzt der Server die Entität `JsonImport` samt App. Jeder Satz beschreibt einen Import: Zielentität, JQ-Skript und Abgleichfelder. Konzept und Regeln stehen in `konzept-json-import-de.md`.
+
+- Aufruf: `POST /import/<ID>?mode=check` (Probelauf) oder `mode=run`, die Datei als Body mit `Content-Type: application/json`, höchstens 20 MB. Die Antwort ist der Bericht als JSON.
+- Es läuft immer nur ein Import gleichzeitig, weitere warten.
+- **Rechte:** Rollen gibt es noch nicht. Jeder Benutzer mit Zugriff kann Importe ausführen und Skripte ändern. Deshalb ist die Funktion standardmäßig aus.
+- Mit fester Schemadatei (`SCHEMA`) muss diese `JsonImportSet` enthalten.
+- Unter Windows gilt für JQ-Skripte nur das Zeitlimit von 30 Sekunden, keine Speichergrenze.
+
 ## Auffälligkeiten
 
 1. **Designer-Datei wird beim Schreiben neu formatiert**: Schlüssel werden alphabetisch sortiert, Formatierung ist Standard-JSON. Der Inhalt bleibt semantisch gleich.
@@ -276,6 +286,7 @@ Jede Option kann als CLI-Flag oder über die angegebene Umgebungsvariable gesetz
 | `--designer` | `DESIGNER` | aus | Designer-Modus: schreibt Änderungen in `ddic.json` |
 | `--auth-user-header` | `AUTH_USER_HEADER` | `X-Forwarded-User` | Benutzer-Header des Auth-Proxys |
 | `--auth-required` | `AUTH_REQUIRED` | aus | Ohne Benutzer-Header mit 401 antworten |
+| `--json-import` | `JSON_IMPORT` | aus | JSON-Import mit der Entität `JsonImport` (Abschnitt 7); nicht im Designer |
 | `--store-pg-url` | `STORE_PG_URL` | – (SQLite) | PostgreSQL-Verbindung |
 | `--term3270-port` | `TERM3270_PORT` | deaktiviert | Port der optionalen 3270-Statusschnittstelle |
 | `--term3270-bind` | `TERM3270_BIND` | `127.0.0.1` | Lauschadresse der 3270-Schnittstelle |

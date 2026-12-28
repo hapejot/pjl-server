@@ -83,6 +83,11 @@ pub struct Cli {
     #[arg(long, env = "AUTH_REQUIRED")]
     pub auth_required: bool,
 
+    /// JSON-Import ueber die Systementitaet `JsonImport`. Standard: aus, denn ohne Rollen
+    /// kann jeder Benutzer Skripte aendern und Daten importieren. Nicht im Designer.
+    #[arg(long, env = "JSON_IMPORT", value_parser = clap::builder::BoolishValueParser::new())]
+    pub json_import: bool,
+
     /// PostgreSQL-Verbindung fuer den Store (`postgres://user:pw@host/db`).
     /// Ohne Angabe laeuft der SQLite-Store in `DATA_DIR`.
     #[arg(long, env = "STORE_PG_URL")]
@@ -135,6 +140,7 @@ impl Cli {
             designer: self.designer,
             auth_user_header: self.auth_user_header,
             auth_required: self.auth_required,
+            json_import: self.json_import && !self.designer,
             store_pg_url: self.store_pg_url,
             term3270_port: self.term3270_port,
             term3270_bind: self.term3270_bind,
@@ -161,6 +167,8 @@ pub struct ServerConfig {
     pub designer: bool,
     pub auth_user_header: String,
     pub auth_required: bool,
+    /// JSON-Import eingeschaltet (siehe `Cli::json_import`).
+    pub json_import: bool,
     /// Ziel-Datenbank des Stores. `None`: SQLite in `data_dir`.
     pub store_pg_url: Option<String>,
     /// 3270-Schnittstelle nur aktiv, wenn gesetzt.
@@ -197,6 +205,7 @@ impl ServerConfig {
             designer: false,
             auth_user_header: "X-Forwarded-User".into(),
             auth_required: false,
+            json_import: false,
             store_pg_url: None,
             term3270_port: None,
             term3270_bind: IpAddr::from([127, 0, 0, 1]),

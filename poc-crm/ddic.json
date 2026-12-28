@@ -547,6 +547,104 @@
       "package": "crm"
     }
   ],
+  "roles": [
+    {
+      "name": "reader",
+      "label": "Nur lesen",
+      "grants": [
+        {
+          "entity": "*",
+          "read": "all"
+        },
+        {
+          "entity": "SystemUser",
+          "read": "all"
+        }
+      ]
+    },
+    {
+      "name": "sales",
+      "label": "Vertrieb",
+      "grants": [
+        {
+          "entity": "*",
+          "read": "all"
+        },
+        {
+          "entity": "SystemUser",
+          "read": "all"
+        },
+        {
+          "entity": "Account",
+          "read": "all",
+          "create": "own",
+          "update": "org"
+        },
+        {
+          "entity": "Contact",
+          "read": "all",
+          "create": "own",
+          "update": "org",
+          "delete": "own"
+        },
+        {
+          "entity": "Opportunity",
+          "read": "all",
+          "create": "own",
+          "update": "own",
+          "delete": "own"
+        }
+      ]
+    },
+    {
+      "name": "sales_manager",
+      "label": "Vertriebsleitung",
+      "grants": [
+        {
+          "entity": "*",
+          "read": "all"
+        },
+        {
+          "entity": "SystemUser",
+          "read": "all"
+        },
+        {
+          "entity": "Account",
+          "read": "all",
+          "create": "org",
+          "update": "org",
+          "delete": "org"
+        },
+        {
+          "entity": "Contact",
+          "read": "all",
+          "create": "org",
+          "update": "org",
+          "delete": "org"
+        },
+        {
+          "entity": "Opportunity",
+          "read": "all",
+          "create": "org",
+          "update": "org",
+          "delete": "org"
+        }
+      ]
+    },
+    {
+      "name": "importer",
+      "label": "Datenimport",
+      "grants": [
+        {
+          "entity": "JsonImport",
+          "read": "all",
+          "actions": {
+            "import": "all"
+          }
+        }
+      ]
+    }
+  ],
   "value_lists": [
     {
       "id": "1f057ed4-cc46-48f4-87ef-f005e060063b",

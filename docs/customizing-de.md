@@ -625,7 +625,7 @@ starten darf. Sie stehen in `ddic.json` auf oberster Ebene neben `entities` und 
 Paketdateien. Wirksam sind sie nur mit `ROLES=1`. Einschalten und Zuordnen beschreibt `config.md`,
 Abschnitt 5a.
 
-Ein Beispiel für das CRM (`poc-crm/`):
+Ein Auszug aus dem CRM (`poc-crm/ddic.json`):
 
 ```json
 "roles": [

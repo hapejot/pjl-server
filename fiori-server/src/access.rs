@@ -109,6 +109,10 @@ impl Access {
         own.max(any)
     }
 
+    pub fn is_admin(&self) -> bool {
+        self.admin
+    }
+
     /// Kurzfassung fuer `/flp/me`.
     pub fn info(&self) -> Value {
         json!({"admin": self.admin, "roles": self.roles})
@@ -388,4 +392,4 @@ impl Hook for RolesHook {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

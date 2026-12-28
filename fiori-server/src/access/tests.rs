@@ -10,7 +10,7 @@ use tower::ServiceExt;
 use crate::config::{ServerConfig, ServerMode};
 use crate::system_user::{SystemUserHook, ensure_default_user};
 
-const BOSS: &str = "boss@example.org";
+pub(crate) const BOSS: &str = "boss@example.org";
 
 fn dictionary() -> DataDictionary {
     let entity = |name: &str, more: Value| {
@@ -57,14 +57,20 @@ fn dictionary() -> DataDictionary {
     ddic
 }
 
-struct Server {
-    state: AppState,
+pub(crate) struct Server {
+    pub(crate) state: AppState,
     router: Router,
 }
 
 impl Server {
     async fn new() -> Self {
-        let base = dictionary();
+        Self::with(dictionary(), vec![]).await
+    }
+
+    pub(crate) async fn with(
+        base: DataDictionary,
+        extensions: crate::extension::Extensions,
+    ) -> Self {
         let mut active = base.clone();
         active.activate();
         let schema = spec_schema::schema_from_ddic(&active).unwrap();
@@ -86,9 +92,13 @@ impl Server {
         let mut config = ServerConfig::defaults(ServerMode::Runtime);
         config.roles = true;
         config.admin_users = vec![BOSS.into()];
-        let state = AppState::new(store, Arc::new(config.clone()), base);
+        let state =
+            AppState::new(store, Arc::new(config.clone()), base).with_extensions(extensions);
         let router = Router::new()
-            .nest("/Service", crate::srv::router())
+            .nest(
+                "/Service",
+                crate::batch::router(crate::srv::router(), state.clone()),
+            )
             .nest("/flp", crate::flp::router())
             .with_state(state.clone())
             .layer(axum::middleware::from_fn_with_state(
@@ -98,7 +108,7 @@ impl Server {
         Self { state, router }
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &self,
         user: &str,
         method: Method,
@@ -123,7 +133,23 @@ impl Server {
         )
     }
 
-    async fn create(&self, set: &str, mut body: Value) -> String {
+    /// Antwort auf ein `$batch` mit der Trennzeile `b` als Text.
+    pub(crate) async fn batch(&self, user: &str, body: String) -> String {
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/Service/$batch")
+            .header("X-Forwarded-User", user)
+            .header("content-type", "multipart/mixed; boundary=b")
+            .body(Body::from(body))
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    pub(crate) async fn create(&self, set: &str, mut body: Value) -> String {
         body["IsActiveEntity"] = json!(true);
         let uri = format!("/Service/{set}");
         let (status, created) = self.send(BOSS, Method::POST, &uri, body).await;
@@ -131,12 +157,12 @@ impl Server {
         created["ID"].as_str().unwrap().to_string()
     }
 
-    async fn unit(&self, name: &str, parent: Option<&str>) -> String {
+    pub(crate) async fn unit(&self, name: &str, parent: Option<&str>) -> String {
         self.create(ORG_UNIT_SET, json!({"name": name, "parent_ID": parent}))
             .await
     }
 
-    async fn user(&self, name: &str, unit: Option<&str>, roles: &[&str]) -> Uuid {
+    pub(crate) async fn user(&self, name: &str, unit: Option<&str>, roles: &[&str]) -> Uuid {
         let body = json!({"name": name, "active": true, "org_unit_ID": unit});
         let id = self.create(SYSTEM_USER_SET, body).await;
         for role in roles {

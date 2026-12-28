@@ -104,13 +104,15 @@ Den ersten Administrator bestimmt der Startparameter `ADMIN_USERS`, eine Liste v
 ### Regeln
 
 - **Kompositionen:** Untergeordnete Sätze folgen dem übergeordneten, auch bei der Stufe. Es zählt der `Owner` der Bestellung, nicht der einer Position. Wer eine Bestellung ändern darf, darf ihre Positionen anlegen, ändern und löschen. Eigene Rechte für die Positionen gibt es nicht.
-- **Entwürfe:** Ein neuer Entwurf braucht `create`, das Bearbeiten eines vorhandenen Satzes `update`. Beim Aktivieren wird erneut geprüft, für die Stufe zählt der aktive Satz. Den eigenen Entwurf darf man immer verwerfen.
+- **Entwürfe:** Ein neuer Entwurf braucht `create`, das Bearbeiten eines vorhandenen Satzes `update`. Beim Aktivieren wird erneut geprüft, für die Stufe zählt der aktive Satz. Den eigenen Entwurf darf man immer verwerfen. Fremde Entwürfe darf nur ändern, sichern oder verwerfen, wer das Recht am Satz hat; gibt es noch keinen aktiven Satz, zählt `create`.
 - **Verknüpfte Sätze:** Sie folgen streng ihren eigenen Rechten. Wer eine Firma nicht lesen darf, sieht am Kontakt auch ihren Namen nicht; das Feld bleibt leer. Die ID der Firma ist ein Feld des Kontakts und bleibt technisch sichtbar. Dasselbe gilt für „Owner“ und „Created By“: Namen anderer Benutzer sieht nur, wer `SystemUser` lesen darf. Sinnvolle Rollen erlauben deshalb meist beides.
 - **Filtern, Sortieren, Suchen, Auswerten:** Führt ein Pfad auf eine andere Entität, etwa `account/city`, braucht er dort die Lesestufe `all`. Sonst wird die Anfrage abgelehnt, denn Werte ließen sich durch Ausprobieren erraten. Die freie Suche lässt solche Felder aus.
 - **Auswahlhilfen** zeigen nur Sätze, die der Benutzer lesen darf. Festwertlisten darf jeder aktive Benutzer lesen, ändern kann sie nur der Administrator.
 - **Skripte:** Geprüft wird, was der Benutzer selbst auslöst. Smalltalk- und Rhai-Skripte dürfen danach wie heute alle Entitäten lesen und schreiben. Wer eine Aktion freigibt, gibt also alles frei, was ihr Skript tut.
 - **Weiterleitungen** (`/proxy/...`) brauchen das Leserecht für ihren Satz.
 - **Technische Seiten:** `/status`, `/status/logs`, `/Service/reload`, `/Service/info` und `/ddic/diagram` nur für Administratoren. Die 3270-Schnittstelle kennt keinen Benutzer und bleibt außen vor; sie ist standardmäßig aus und lauscht nur lokal.
+
+Verknüpfte Listen, für deren Entität das Leserecht fehlt, sind leer. Ein `POST` mit vorhandenem Schlüssel überschreibt den Satz und braucht deshalb `update` für ihn.
 
 Fehlt das Recht für die Entität ganz oder ist der Satz lesbar, aber nicht änderbar, antwortet der Server mit 403 und nennt Entität und Recht. Ist ein einzelner Satz nicht lesbar, antwortet er mit 404, als gäbe es ihn nicht.
 
@@ -178,6 +180,8 @@ Die Zuordnung ist eine neue Entität `SystemUserRole` als Komposition unter `Sys
 - **Keine Rechte auf einzelne Felder.** Ein Gehalt in `Employee` lässt sich nicht verbergen, wohl aber in einer eigenen Entität.
 - **Keine Freigabe einzelner Sätze** an bestimmte Benutzer. Wer Zugriff bekommt, ergibt sich nur aus Rolle, `Owner` und Organisation.
 - **`$metadata` zeigt das ganze Modell**, also auch Namen von Entitäten und Feldern, die der Benutzer nicht lesen darf.
+- **Bearbeiter eines Entwurfs:** Wer einen Satz lesen darf, sieht auch den Anmeldenamen dessen, der gerade einen Entwurf dazu offen hat, unabhängig vom Leserecht für `SystemUser`.
+- **Neuer `Owner` im Entwurf:** In Listen verdeckt ein Entwurf den aktiven Satz. Trägt der Entwurf einen anderen `Owner`, gilt die Lesestufe dort schon für diesen.
 - **Rollen im Designer:** Er zeigt sie nicht an, behält sie beim Sichern aber bei. Wird dort eine Entität umbenannt, die eine Rolle nennt, startet der Server erst wieder, wenn die Rolle in `ddic.json` angepasst ist.
 - **Modelländerungen:** Eine neue Entität ist für niemanden außer dem Administrator sichtbar, bis eine Rolle sie nennt. Ausnahme sind Rollen mit `*`.
 

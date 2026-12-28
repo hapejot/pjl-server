@@ -1,6 +1,6 @@
 use super::{Annotation, Collection, PropertyValue, Record, data_field};
 use spec::data_dictionary::DataDictionary;
-use spec::{EntitySpec, FieldSpec};
+use spec::{EntitySpec, FieldSpec, RowState};
 use tracing::info;
 
 /// Identifikator der Allgemein-Facette (Feldabschnitt `Main`).
@@ -131,7 +131,7 @@ pub(crate) fn object_page_sections(
     let mut groups = Vec::new();
     for key in &keys {
         if navs.contains(key) {
-            records.push(list_facet_record(x, key));
+            records.push(hidden_by_row(x, key, list_facet_record(x, key)));
             continue;
         }
         let configured_long_text = long_texts
@@ -204,18 +204,29 @@ pub(crate) fn object_page_sections(
                     ),
             );
         } else {
-            records.push(
-                Record::new("UI.ReferenceFacet")
-                    .add(PropertyValue::new("Label").string(facet_title(x, key)))
-                    .add(PropertyValue::new("ID").string(format!("{key}Section")))
-                    .add(
-                        PropertyValue::new("Target")
-                            .annotation_path(format!("@UI.FieldGroup#{qualifier}")),
-                    ),
-            );
+            let record = Record::new("UI.ReferenceFacet")
+                .add(PropertyValue::new("Label").string(facet_title(x, key)))
+                .add(PropertyValue::new("ID").string(format!("{key}Section")))
+                .add(
+                    PropertyValue::new("Target")
+                        .annotation_path(format!("@UI.FieldGroup#{qualifier}")),
+                );
+            records.push(hidden_by_row(x, key, record));
         }
     }
     (records, groups)
+}
+
+/// `UI.Hidden` ergaenzen, wenn ein Kennzeichen des Satzes den Abschnitt ausblendet.
+fn hidden_by_row(x: &EntitySpec, key: &str, record: Record) -> Record {
+    let by = x.row_states().iter().find_map(|state| match state {
+        RowState::HiddenFacet { facet, by } if facet == key => Some(by),
+        _ => None,
+    });
+    match by {
+        Some(by) => record.annotation(Annotation::new("UI.Hidden").path(by)),
+        None => record,
+    }
 }
 
 fn has_configured_long_text_facet(x: &EntitySpec, field: &str) -> bool {

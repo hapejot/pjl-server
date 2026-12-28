@@ -109,6 +109,17 @@ Der `DdicStore` persistiert die folgenden 25 Sets. Die Pfade bezeichnen die jewe
 
 Die festen Katalog-Sets (z. B. EDM-Typen, Prioritäten und Platzierungen) werden für die Designer-Oberfläche erzeugt und nicht in `ddic.json` gespeichert. Ebenso wird `EntityMemberSet` (auswählbare Felder je Entität und Verwendung) bei jedem Lesen aus dem aktuellen Entwurf abgeleitet.
 
+**Felder einer Entität**
+
+Der Abschnitt „Fields“ pflegt die üblichen Angaben direkt in der Tabelle, alles Weitere steht auf der Detailseite des Felds.
+
+- „Position“ bestimmt die Reihenfolge der Felder in `ddic.json`. Die übrigen Felder rücken nach. Geordnet wird die Tabelle beim Sichern, zu sehen ist das nach dem nächsten Öffnen.
+- „Kind“ fasst zusammen, was in `ddic.json` auf mehrere Angaben verteilt ist: Text, Long Text, Link, Integer, Decimal, Yes/No, Date, Timestamp, Amount, Quantity, Value List, Reference und Other (z. B. `Edm.Guid`). Wer die Art ändert, leert die Angaben, die nicht mehr passen.
+- „Reference“ ist je nach Art die Festwertliste, die Zielentität der Wertehilfe oder das Feld mit Währung oder Einheit. Bei diesen Arten ist die Angabe Pflicht, bei allen anderen gesperrt.
+- „Technical Type“ auf der Detailseite legt den genauen EDM-Typ fest, z. B. `Edm.Int64` statt `Edm.Int32`.
+- Die Detailseite blendet aus, was zur Art nicht passt. Ist eine solche Angabe trotzdem gesetzt, bleibt sie sichtbar.
+- Kombinationen, die keine Art beschreibt (etwa mehrzeilig und Link zugleich), bleiben erhalten, bis die Art geändert wird.
+
 **Liste einer Entität**
 
 Der Abschnitt „List“ einer Entität enthält für jedes Feld genau eine Zeile, auch für Verknüpfungen, Komponenten- und Audit-Felder. Diese Zeilen lassen sich nicht löschen. „Anlegen“ ergänzt eine Zeile für ein Feld einer verknüpften Entität.
@@ -284,7 +295,7 @@ Das Designer-Metamodell enthält zusätzlich `title` und `description`. Der aktu
 
 **EntitySet**: `name`, `plural`, `type_name`, `title_field`, `draft_enabled`, `audited`, `package_ID`. Im Dictionary entspricht `plural` dem `type_name_plural`.
 
-**FieldSet**: `entity_ID`, `name`, `label`, `kind` (`Atom` oder `Measure`), `type` (EDM-Typ), `package`, `max_length`, `precision`, `scale`, `computed`, `immutable`, `multiline`, `link`, `display_format` sowie Wertehilfe-Einstellungen. Side Effects und `EntityRef`-Filter werden in Kind-Sets gespeichert.
+**FieldSet**: `entity_ID`, `name`, `label`, `kind` (`Atom` oder `Measure`), `type` (EDM-Typ), `package`, `max_length`, `precision`, `scale`, `computed`, `immutable`, `multiline`, `link`, `display_format` sowie Wertehilfe-Einstellungen. Side Effects und `EntityRef`-Filter werden in Kind-Sets gespeichert. `category` (Art), `reference` (Bezug) und `position` leitet der Designer daraus ab; Eingaben schreibt er in die genannten Angaben zurück.
 
 **RelationSet**: `name`, `one_ID`, `many_ID`, `source_field`, `target_field`, `owned`, `package`, `one_label`, `many_label`. Bleiben die Navigationsnamen leer, setzt der Designer sie beim Speichern: `source_field` (`one_field`) auf `_<Many-Entität>`, z. B. `_Address`, und `target_field` (`many_property`) auf die One-Entität in Kleinschreibung mit Unterstrichen, z. B. `account`. Ist der Name schon vergeben, folgt eine Nummer (`account_2`). In `ddic.json` sind beide Angaben Pflicht; fehlen sie, startet der Server mit einer Fehlermeldung nicht.
 

@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::entity_spec::{
-    ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, OwnRows,
+    ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, RowState,
     ValueListFilter,
 };
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
@@ -173,36 +173,54 @@ impl DataDictionary {
             }
             field
         };
-        let mut target_set = FieldSpec::atom("entity_set", "Target Entity Set", "Edm.String");
-        if let FieldSpec::Atom { side_effects, .. } = &mut target_set {
-            side_effects.push("target_entity".into());
-        }
-        let field_ent = EntitySpec::new("Field", core.name(), "Fields")
+        // Art, Bezug und Position leitet der Designer-Store aus den gespeicherten Angaben ab und
+        // schreibt Eingaben dorthin zurueck (`ddic_store/fields.rs`).
+        let field_table = |field| reloading(reloading(field, "_Fields"), "_ListFields");
+        let hidden_by = |fields: &[&str], by: &str| -> Vec<RowState> {
+            fields
+                .iter()
+                .map(|field| RowState::HiddenField {
+                    field: field.to_string(),
+                    by: by.into(),
+                })
+                .collect()
+        };
+        let mut field_ent = EntitySpec::new("Field", core.name(), "Fields")
+            .field(reloading(
+                FieldSpec::atom("position", "Position", "Edm.Int32"),
+                "_Fields",
+            ))
             .field(reloading(
                 FieldSpec::atom("name", "Name", "Edm.String"),
                 "_ListFields",
             ))
-            .field(FieldSpec::atom("role", "Role", "Edm.String"))
             .field(reloading(
                 FieldSpec::atom("label", "Label", "Edm.String"),
                 "_ListFields",
             ))
-            .field(fixed_value_field("type", "Type", "EdmTypeSet"))
-            .field(FieldSpec::atom("max_length", "MaxLength", "Edm.Int64"))
-            .field(FieldSpec::atom("precision", "Precision", "Edm.Int64"))
-            .field(FieldSpec::atom("scale", "Scale", "Edm.Int64"))
-            .field(FieldSpec::atom("computed", "Computed", "Edm.Boolean"))
-            .field(FieldSpec::atom("immutable", "Immutable", "Edm.Boolean"))
-            .field(FieldSpec::atom("multiline", "Multiline", "Edm.Boolean"))
-            .field(fixed_value_field("kind", "Field Kind", "FieldKindSet"))
-            .field(FieldSpec::atom("link", "Link", "Edm.Boolean"))
-            .field(FieldSpec::bool_field("prefer_dialog", "Prefer Dialog"))
-            .field(fixed_value_field(
-                "value_help_type",
-                "Value Help Type",
-                "ValueHelpTypeSet",
+            .field(field_table(fixed_value_field(
+                "category",
+                "Kind",
+                "FieldCategorySet",
+            )))
+            .field(field_table(open_member_field(
+                "reference",
+                "Reference",
+                "reference",
+                "reference_scope",
+            )))
+            .field(reloading(
+                fixed_value_field("type", "Technical Type", "EdmTypeSet"),
+                "_Fields",
             ))
-            .field(target_set)
+            .field(FieldSpec::atom("max_length", "Length", "Edm.Int64"))
+            .field(FieldSpec::atom("precision", "Precision", "Edm.Int64"))
+            .field(FieldSpec::atom("scale", "Decimal Places", "Edm.Int64"))
+            .field(fixed_value_field(
+                "display_format",
+                "Display Format",
+                "DisplayFormatSet",
+            ))
             .field(open_member_field(
                 "key_property",
                 "Key Property",
@@ -215,28 +233,95 @@ impl DataDictionary {
                 "property",
                 "target_entity",
             ))
-            .field(derived_name("target_entity"))
-            .field(fixed_value_field(
-                "display_format",
-                "Display Format",
-                "DisplayFormatSet",
+            .field(FieldSpec::bool_field("prefer_dialog", "Prefer Dialog"))
+            .field(FieldSpec::atom("computed", "Computed", "Edm.Boolean"))
+            .field(FieldSpec::atom("immutable", "Immutable", "Edm.Boolean"))
+            // Gespeicherte Angaben hinter `category` und `reference`.
+            .field(FieldSpec::atom("kind", "Field Kind", "Edm.String"))
+            .field(FieldSpec::atom("multiline", "Multiline", "Edm.Boolean"))
+            .field(FieldSpec::atom("link", "Link", "Edm.Boolean"))
+            .field(FieldSpec::atom(
+                "value_help_type",
+                "Value Help Type",
+                "Edm.String",
             ))
-            .field(member_field(
-                "unit_field",
-                "Unit or Currency Field",
-                "text",
-                "entity_ID",
+            .field(FieldSpec::atom(
+                "entity_set",
+                "Target Entity Set",
+                "Edm.String",
             ))
-            .field(fixed_value_field(
+            .field(FieldSpec::atom("unit_field", "Unit Field", "Edm.String"))
+            .field(FieldSpec::atom(
                 "measure_kind",
                 "Measure Kind",
-                "MeasureKindSet",
-            ));
+                "Edm.String",
+            ))
+            .field(derived_name("target_entity"))
+            .field(derived_name("reference_scope"))
+            .field(
+                FieldSpec::atom("reference_control", "reference_control", "Edm.Byte").computed(),
+            );
+        for flag in [
+            "hide_type",
+            "hide_length",
+            "hide_precision",
+            "hide_format",
+            "hide_lookup",
+            "hide_help",
+        ] {
+            field_ent = field_ent.field(FieldSpec::atom(flag, flag, "Edm.Boolean").computed());
+        }
+        for (facet, title, fields) in [
+            (
+                "General",
+                "General",
+                &["position", "name", "label", "category", "reference"][..],
+            ),
+            (
+                "Format",
+                "Format",
+                &["type", "max_length", "precision", "scale", "display_format"][..],
+            ),
+            ("Behavior", "Behavior", &["computed", "immutable"][..]),
+            (
+                "ValueHelp",
+                "Value Help",
+                &["key_property", "display_property", "prefer_dialog"][..],
+            ),
+            ("_ValueHelpFilters", "Value Help Filters", &[][..]),
+            ("_SideEffects", "Side Effects", &[][..]),
+        ] {
+            let fields = fields.iter().map(|field| field.to_string()).collect();
+            field_ent.add_facet(FacetSpec::new(facet, None, Some(title.into()), fields));
+        }
+        let mut states = vec![RowState::Control {
+            field: "reference".into(),
+            by: "reference_control".into(),
+        }];
+        states.extend(hidden_by(&["type"], "hide_type"));
+        states.extend(hidden_by(&["max_length"], "hide_length"));
+        states.extend(hidden_by(&["precision", "scale"], "hide_precision"));
+        states.extend(hidden_by(&["display_format"], "hide_format"));
+        states.extend(hidden_by(
+            &["key_property", "display_property"],
+            "hide_lookup",
+        ));
+        states.extend(hidden_by(&["prefer_dialog"], "hide_help"));
+        // Betraege und Mengen kennen kein `computed` und `immutable`.
+        for (facet, by) in [
+            ("Behavior", "hide_type"),
+            ("ValueHelp", "hide_help"),
+            ("_ValueHelpFilters", "hide_lookup"),
+        ] {
+            states.push(RowState::HiddenFacet {
+                facet: facet.into(),
+                by: by.into(),
+            });
+        }
+        let field_ent = field_ent.with_row_states(states);
 
         let fixed_value_entities = [
-            ("FieldKind", "Field Kinds"),
-            ("MeasureKind", "Measure Kinds"),
-            ("ValueHelpType", "Value Help Types"),
+            ("FieldCategory", "Field Kinds"),
             ("DisplayFormat", "Display Formats"),
             ("EdmType", "EDM Types"),
             ("Priority", "Priorities"),
@@ -395,11 +480,11 @@ impl DataDictionary {
             .field(derived_name("path_ids"))
             .field(FieldSpec::atom("own_row", "own_row", "Edm.Boolean").computed())
             .field(FieldSpec::atom("field_control", "field_control", "Edm.Byte").computed())
-            .with_own_rows(OwnRows {
+            .with_own_rows("own_row")
+            .with_row_states(vec![RowState::Control {
                 field: "field".into(),
-                flag: "own_row".into(),
-                control: "field_control".into(),
-            })
+                by: "field_control".into(),
+            }])
             .without_audit();
         list_field_ent.title_field = Some("field".into());
         let view_column_ent =
@@ -758,7 +843,35 @@ impl DataDictionary {
             entities: vec![
                 entity_ent,
                 relation_ent,
-                hide(field_ent, &["target_entity"]),
+                hide(
+                    field_ent.list_view(wide_view(&[
+                        ("position", "6em"),
+                        ("name", "12em"),
+                        ("label", "14em"),
+                        ("category", "9em"),
+                        ("max_length", "6em"),
+                        ("reference", "13em"),
+                    ])),
+                    &[
+                        "kind",
+                        "multiline",
+                        "link",
+                        "value_help_type",
+                        "entity_set",
+                        "unit_field",
+                        "measure_kind",
+                        "target_entity",
+                        "reference_scope",
+                        "reference_control",
+                        "hide_type",
+                        "hide_length",
+                        "hide_precision",
+                        "hide_format",
+                        "hide_lookup",
+                        "hide_help",
+                        "value_list",
+                    ],
+                ),
                 hide(value_ent, &["list_name"]),
                 package_ent,
                 app_ent,

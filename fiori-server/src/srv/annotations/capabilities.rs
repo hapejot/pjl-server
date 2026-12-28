@@ -1,5 +1,5 @@
 use spec::FieldSpec;
-use spec::{EntitySpec, data_dictionary::DataDictionary};
+use spec::{EntitySpec, RowState, data_dictionary::DataDictionary};
 
 /// Code-Listen-Annotationen fuer Einheiten/Waehrungen (SAP CodeList.v1).
 ///
@@ -61,7 +61,7 @@ pub(crate) fn capability_annotations_for_entity(
             ""
         };
         let deletable = match entity.own_rows() {
-            Some(own) => format!(r#"Path="{}""#, own.flag),
+            Some(flag) => format!(r#"Path="{flag}""#),
             None => r#"Bool="true""#.to_string(),
         };
         let mut annotations = vec![format!(
@@ -73,10 +73,15 @@ pub(crate) fn capability_annotations_for_entity(
                 r##"<Annotations Target="Service.{entity_name}/ID"><Annotation Term="Core.Computed" Bool="true"/></Annotations>"##
             ));
         }
-        if let Some(own) = entity.own_rows() {
+        for state in entity.row_states() {
+            let (field, term, by) = match state {
+                RowState::Control { field, by } => (field, "Common.FieldControl", by),
+                RowState::HiddenField { field, by } => (field, "UI.Hidden", by),
+                // Steht am Abschnitt, siehe `object_page_sections`.
+                RowState::HiddenFacet { .. } => continue,
+            };
             annotations.push(format!(
-                r##"<Annotations Target="Service.{entity_name}/{}"><Annotation Term="Common.FieldControl" Path="{}"/></Annotations>"##,
-                own.field, own.control
+                r##"<Annotations Target="Service.{entity_name}/{field}"><Annotation Term="{term}" Path="{by}"/></Annotations>"##
             ));
         }
         return annotations;

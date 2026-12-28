@@ -77,7 +77,7 @@ fn has_settings(row: &Value) -> bool {
     SETTINGS.iter().any(|key| is_set(row, key))
 }
 
-fn is_set(row: &Value, key: &str) -> bool {
+pub(super) fn is_set(row: &Value, key: &str) -> bool {
     match row.get(key) {
         None | Some(Value::Null) => false,
         Some(Value::String(value)) => !value.trim().is_empty(),
@@ -93,7 +93,7 @@ fn copy_settings(from: &Value, to: &mut Value) {
     }
 }
 
-fn store(sets: &mut Sets, set: &str, rows: &[Value]) -> Result<(), StoreError> {
+pub(super) fn store(sets: &mut Sets, set: &str, rows: &[Value]) -> Result<(), StoreError> {
     let records = rows
         .iter()
         .map(DataRecord::from_json)
@@ -299,7 +299,7 @@ fn view_key(column: &Value) -> Option<String> {
     Some(format!("{entity}/{view}"))
 }
 
-fn position(row: &Value, key: &str) -> Option<u64> {
+pub(super) fn position(row: &Value, key: &str) -> Option<u64> {
     row.get(key).and_then(Value::as_u64)
 }
 
@@ -320,7 +320,7 @@ fn renumber(rows: &mut [Value], key: &str, group: impl Fn(&Value) -> Option<Stri
 }
 
 /// Positionen aus dem Browser pruefen. Leer heisst: keine Position.
-fn normalize(record: &mut Map<String, Value>, keys: &[&str]) -> Result<(), StoreError> {
+pub(super) fn normalize(record: &mut Map<String, Value>, keys: &[&str]) -> Result<(), StoreError> {
     for key in keys {
         let Some(value) = record.get(*key) else {
             continue;

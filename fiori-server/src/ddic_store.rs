@@ -25,6 +25,7 @@ use uuid::Uuid;
 
 use crate::ddic_file;
 
+mod fields;
 mod list_fields;
 mod members;
 mod paths;
@@ -200,6 +201,7 @@ impl DdicStore {
 /// Berechnete Felder der Wertehilfen nach jeder Aenderung nachfuehren.
 fn link_value_helps(sets: &mut Sets) -> Result<(), StoreError> {
     members::link_value_lists(sets)?;
+    fields::sync(sets)?;
     list_fields::sync(sets)?;
     members::link_owners(sets)
 }
@@ -207,6 +209,8 @@ fn link_value_helps(sets: &mut Sets) -> Result<(), StoreError> {
 /// Vor dem Speichern: leere Navigationsnamen vergeben und Listenpositionen ordnen.
 fn prepare_save(sets: &mut Sets) -> Result<(), StoreError> {
     RelationSet::fill_navigation_names(sets)?;
+    fields::sync(sets)?;
+    fields::arrange(sets)?;
     list_fields::sync(sets)?;
     list_fields::arrange(sets)
 }
@@ -274,12 +278,7 @@ fn rec(set: &str, id: String, fields: Value) -> DataRecord {
 fn project(base: &Value) -> Sets {
     let mut sets: Sets = HashMap::new();
     for (name, values) in [
-        ("FieldKindSet", &["Atom", "Measure"][..]),
-        ("MeasureKindSet", &["Currency", "Unit"][..]),
-        (
-            "ValueHelpTypeSet",
-            &["None", "FieldValueList", "EntityRef"][..],
-        ),
+        ("FieldCategorySet", &fields::CATEGORIES[..]),
         (
             "DisplayFormatSet",
             &["duration", "bytes", "bitrate", "date", "datetime"][..],
@@ -685,6 +684,7 @@ fn project(base: &Value) -> Sets {
             );
         }
     }
+    fields::sync(&mut sets).expect("projection of fields");
     list_fields::project(base, &mut sets).expect("projection of list fields");
     sets
 }
@@ -1222,6 +1222,7 @@ impl FieldSet<'_> {
 
     fn build_field(&self, fr: &Value, orig_fields: &[Value]) -> Result<Value, StoreError> {
         let fname = required_name(fr)?;
+        fields::check(fr)?;
         let variant = if text(fr, "kind") == Some("Measure") {
             "Measure"
         } else {
@@ -2051,6 +2052,7 @@ impl DataStore for DdicStore {
                 EntitySet::on_create(sets, &new)?;
             }
             if let Some(changed) = new_value.as_object() {
+                fields::after_write(sets, set, &new.id().to_string(), changed)?;
                 list_fields::after_write(sets, set, &new.id().to_string(), changed)?;
             }
             let stored = sets[set].iter().find(|r| r.id() == new.id()).cloned();
@@ -2093,6 +2095,7 @@ impl DataStore for DdicStore {
             let updated = DataRecord::from_json(&merged)?;
             list[idx] = updated.clone();
             if let Some(changed) = patch.as_object() {
+                fields::after_write(sets, set, &key.id.to_string(), changed)?;
                 list_fields::after_write(sets, set, &key.id.to_string(), changed)?;
             }
             let stored = sets[set].iter().find(|r| r.id() == key.id);
@@ -2121,6 +2124,7 @@ impl DataStore for DdicStore {
                     if text(&value_of(f), "value_list_ID") == Some(lid.as_str()) {
                         let mut v = value_of(f);
                         v["value_list_ID"] = Value::Null;
+                        v["value_help_type"] = json!("None");
                         *f = DataRecord::from_json(&v)?;
                     }
                 }
@@ -2519,16 +2523,10 @@ mod tests {
         let path = directory.path().join("ddic.json");
         let state = crate::AppState::designer(std::sync::Arc::new(DdicStore::open(&path).unwrap()));
         for (target, set, expected) in [
-            ("Field/kind", "FieldKindSet", &["Atom", "Measure"][..]),
             (
-                "Field/measure_kind",
-                "MeasureKindSet",
-                &["Currency", "Unit"][..],
-            ),
-            (
-                "Field/value_help_type",
-                "ValueHelpTypeSet",
-                &["None", "FieldValueList", "EntityRef"][..],
+                "Field/category",
+                "FieldCategorySet",
+                &super::fields::CATEGORIES[..],
             ),
             (
                 "Field/display_format",

@@ -555,16 +555,30 @@ impl FieldSpec {
     }
 }
 
-/// Tabelle, in der neben den Saetzen des Stores auch vom Benutzer angelegte stehen.
-/// Loeschen und das Feld `field` aendern geht nur bei den letzteren.
+/// Darstellung, die vom einzelnen Satz abhaengt.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnRows {
-    /// Eingabefeld, das bei Saetzen des Stores schreibgeschuetzt ist.
-    pub field: String,
-    /// `Edm.Boolean`: vom Benutzer angelegt.
-    pub flag: String,
-    /// `Edm.Byte` mit dem Wert von `Common.FieldControl` fuer `field`.
-    pub control: String,
+pub enum RowState {
+    /// Eingabe eines Felds, `by` ist `Edm.Byte` mit dem Wert von `Common.FieldControl`.
+    Control {
+        /// Name des Felds.
+        field: String,
+        /// Steuernde Property.
+        by: String,
+    },
+    /// Feld ausgeblendet, `by` ist `Edm.Boolean`.
+    HiddenField {
+        /// Name des Felds.
+        field: String,
+        /// Steuernde Property.
+        by: String,
+    },
+    /// Abschnitt der Object Page ausgeblendet, `by` ist `Edm.Boolean`.
+    HiddenFacet {
+        /// Schluessel des Abschnitts.
+        facet: String,
+        /// Steuernde Property.
+        by: String,
+    },
 }
 
 /// Application-level entity specification — describes an entity's own fields and UI layout.
@@ -654,10 +668,15 @@ pub struct EntitySpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) primary_key: Option<String>,
 
-    /// Ein Teil der Saetze stammt vom Store, siehe [`OwnRows`].
+    /// Neben Saetzen des Stores gibt es vom Benutzer angelegte, nur diese sind loeschbar.
+    /// Name der `Edm.Boolean`-Property, die sie kennzeichnet.
     /// Nur im Metamodell des Designers, nicht Teil von `ddic.json`.
     #[serde(skip)]
-    pub(crate) own_rows: Option<OwnRows>,
+    pub(crate) own_rows: Option<String>,
+
+    /// Vom Satz abhaengige Darstellung. Nur im Metamodell des Designers.
+    #[serde(skip)]
+    pub(crate) row_states: Vec<RowState>,
 
     /// Anlegen und Loeschen in der ersten Tabelle laedt die zweite neu (Sammelnavigationen).
     /// Nur im Metamodell des Designers, nicht Teil von `ddic.json`.
@@ -1316,14 +1335,26 @@ impl EntitySpec {
             ui: None,
             primary_key: None,
             own_rows: None,
+            row_states: vec![],
             table_side_effects: vec![],
         }
     }
 
-    /// Nur vom Benutzer angelegte Saetze sind loeschbar (siehe [`OwnRows`]).
-    pub fn with_own_rows(mut self, own_rows: OwnRows) -> Self {
-        self.own_rows = Some(own_rows);
+    /// Nur Saetze mit gesetztem `flag` sind loeschbar (siehe `EntitySpec::own_rows`).
+    pub fn with_own_rows(mut self, flag: impl Into<String>) -> Self {
+        self.own_rows = Some(flag.into());
         self
+    }
+
+    /// Vom Satz abhaengige Darstellung festlegen.
+    pub fn with_row_states(mut self, states: Vec<RowState>) -> Self {
+        self.row_states = states;
+        self
+    }
+
+    /// Vom Satz abhaengige Darstellung.
+    pub fn row_states(&self) -> &[RowState] {
+        &self.row_states
     }
 
     /// Tabellenpaare (Quelle, Ziel), siehe `EntitySpec::table_side_effects`.
@@ -1331,9 +1362,9 @@ impl EntitySpec {
         &self.table_side_effects
     }
 
-    /// Regel fuer Entitaeten, deren Saetze teils der Store anlegt.
-    pub fn own_rows(&self) -> Option<&OwnRows> {
-        self.own_rows.as_ref()
+    /// Property, die vom Benutzer angelegte Saetze kennzeichnet.
+    pub fn own_rows(&self) -> Option<&str> {
+        self.own_rows.as_deref()
     }
 
     /// Macht ein Atom-Feld zum Primaerschluessel (siehe `EntitySpec::primary_key`).

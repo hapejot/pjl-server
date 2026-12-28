@@ -43,7 +43,7 @@ pub use data_dictionary::{DataDictionary, FacetSearchPlan, FieldPath};
 pub use entity_spec::{
     ActionCondition, AtomValueList, ConstantFilter, DisplayFormat, EntityProxy, EntitySpec,
     EntityUi, FacetCondition, FacetOperator, FacetSearch, FacetSectionSpec, FacetSpec, FieldSpec,
-    FieldUi, FilterDefault, ID_SUFFIX, ListColumn, ListView, MeasureKind, OwnRows, Priority,
+    FieldUi, FilterDefault, ID_SUFFIX, ListColumn, ListView, MeasureKind, Priority, RowState,
     TableFacetSpec, UiListColumn, UiListTemplate, UiSection, ValueListFilter,
 };
 pub use package::Package;

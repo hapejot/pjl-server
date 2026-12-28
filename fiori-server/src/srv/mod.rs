@@ -2130,7 +2130,7 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
     let own_rows = ddic
         .active_entity_by_setname(&set)
         .and_then(EntitySpec::own_rows);
-    if own_rows.is_some_and(|own| record.get(&own.flag) != Some(json!(true))) {
+    if own_rows.is_some_and(|own| record.get(own) != Some(json!(true))) {
         return Err(ODataError::from_store(StoreError::Conflict(
             "Diese Zeile gehoert zum Modell und laesst sich nicht loeschen".into(),
         )));

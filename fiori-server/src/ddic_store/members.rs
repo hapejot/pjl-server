@@ -10,6 +10,7 @@
 //! | `view_column` | `column` und `path` |
 //! | `field` | wie `column`, mit Audit-Feldern (Abschnitte, ausgeblendete Felder) |
 //! | `facet` | Listen-Navigationen, Langtexte, `General` und `Default` |
+//! | `reference` | Bezug eines Felds: Festwertlisten, Entitaeten oder Einheitenfelder |
 //! | `property` | OData-Properties, bei Verknuepfungen also der Fremdschluessel |
 //!
 //! Das Set wird nicht gespeichert, sondern beim Lesen aus dem Bearbeitungsstand berechnet.
@@ -22,7 +23,7 @@ use spec::data_dictionary::CODE_FK_SUFFIX;
 use spec::entity_spec::ID_SUFFIX;
 use uuid::Uuid;
 
-use super::{Sets, id_for, list_fields, original, paths, text, value_of};
+use super::{Sets, fields, id_for, list_fields, original, paths, text, value_of};
 
 pub(super) const SET: &str = "EntityMemberSet";
 
@@ -74,6 +75,20 @@ impl Members {
         }
         Ok(())
     }
+
+    /// Auswahl fuer `reference`, die zu keiner einzelnen Entitaet gehoert. `scope` steht dort,
+    /// wo sonst der Name der Entitaet steht, und ist der Filter der Wertehilfe.
+    fn add_global(&mut self, scope: &str, name: &str, label: &str) -> Result<(), StoreError> {
+        self.records.push(DataRecord::from_json(&json!({
+            "ID": id_for(SET, &format!("{scope}/reference/{name}")),
+            "IsActiveEntity": true,
+            "entity": scope,
+            "usage": "reference",
+            "name": name,
+            "label": label,
+        }))?);
+        Ok(())
+    }
 }
 
 pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, StoreError> {
@@ -109,7 +124,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         if list.is_none() {
             usages.push("property");
             if text(&field, "type") == Some("Edm.String") {
-                usages.push("text");
+                usages.extend(["text", "reference"]);
             }
         }
         if field.get("multiline").and_then(Value::as_bool) == Some(true) {
@@ -161,6 +176,18 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
             &choice.path,
             &choice.label,
         )?;
+    }
+
+    for list in values(sets, "ValueListSet") {
+        if let Some(name) = text(&list, "name") {
+            members.add_global(fields::VALUE_LISTS, name, "")?;
+        }
+    }
+    for entity in &entities {
+        if let Some(name) = text(entity, "name") {
+            let label = text(entity, "type_name").unwrap_or(name);
+            members.add_global(fields::ENTITIES, name, label)?;
+        }
     }
 
     for entity in &entities {

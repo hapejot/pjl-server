@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use data_store::datastore::current_principal;
 use data_store::key::KeyValue;
-use data_store::{DataRecord, EntityKey, StoreError};
+use data_store::{DataRecord, DraftDataStore, EntityKey, StoreError};
 use odata::query::{BinOp, Expr, ODataQuery};
 use serde_json::Value;
 use spec::data_dictionary::DataDictionary;
@@ -21,20 +21,21 @@ use crate::AppState;
 use crate::access::{Access, Right, Scope};
 
 /// Saetze einer Entitaet, die der Benutzer lesen darf.
-pub(super) enum Rows {
+pub(crate) enum Rows {
     None,
     All,
     Where(Expr),
 }
 
 /// Rechte fuer die laufende Anfrage. Ohne Rollen und fuer Administratoren schraenkt nichts ein.
-pub(super) struct Rights {
+pub(crate) struct Rights {
     access: Option<Arc<Access>>,
     ddic: Arc<DataDictionary>,
+    store: Arc<dyn DraftDataStore>,
 }
 
 impl Rights {
-    pub(super) async fn of(state: &AppState) -> Result<Self, ODataError> {
+    pub(crate) async fn of(state: &AppState) -> Result<Self, ODataError> {
         let access = if state.config.roles {
             let access = crate::access::current(state)
                 .await
@@ -46,6 +47,7 @@ impl Rights {
         Ok(Self {
             access,
             ddic: state.ddic(),
+            store: state.store.clone(),
         })
     }
 
@@ -58,7 +60,7 @@ impl Rights {
 
     // -- Lesen ----------------------------------------------------------------
 
-    pub(super) fn rows(&self, spec: &EntitySpec) -> Rows {
+    pub(crate) fn rows(&self, spec: &EntitySpec) -> Rows {
         match self.scope(spec, Right::Read) {
             Scope::None => Rows::None,
             Scope::All => Rows::All,
@@ -77,8 +79,22 @@ impl Rights {
         }
     }
 
+    /// Liest der Benutzer jeden Satz der Entitaet?
+    pub(crate) fn reads_all(&self, spec: &EntitySpec) -> bool {
+        self.scope(spec, Right::Read) == Scope::All
+    }
+
+    /// Vor dem Lesen eines einzelnen Satzes: Ohne jedes Leserecht 403, auch wenn es den Satz nicht
+    /// gibt. Sonst verriete die Antwort, welche Schluessel vergeben sind.
+    pub(crate) fn enter(&self, spec: &EntitySpec) -> Result<(), ODataError> {
+        match self.scope(spec, Right::Read) {
+            Scope::None => Err(denied(spec, Right::Read)),
+            _ => Ok(()),
+        }
+    }
+
     /// Ergaenzt den Filter einer direkt gelesenen Liste. Ohne Leserecht 403.
-    pub(super) fn filter_list(
+    pub(crate) fn filter_list(
         &self,
         spec: &EntitySpec,
         filter: Option<Expr>,
@@ -103,7 +119,7 @@ impl Rights {
     }
 
     /// Prueft Filter und Sortierung und begrenzt jedes `$expand` auf lesbare Saetze.
-    pub(super) fn restrict(
+    pub(crate) fn restrict(
         &self,
         spec: &EntitySpec,
         query: &ODataQuery,
@@ -160,7 +176,7 @@ impl Rights {
 
     /// Gehoeren beide Enden der Navigation zur selben Komposition? Dann ist das Ziel lesbar, wenn
     /// der Satz es ist.
-    pub(super) fn same_tree(&self, spec: &EntitySpec, name: &str, target: &EntitySpec) -> bool {
+    pub(crate) fn same_tree(&self, spec: &EntitySpec, name: &str, target: &EntitySpec) -> bool {
         let is_parent = self
             .ddic
             .owning_relationship(spec.name())
@@ -182,7 +198,7 @@ impl Rights {
         result
     }
 
-    pub(super) fn check_path(&self, spec: &EntitySpec, path: &[String]) -> Result<(), ODataError> {
+    pub(crate) fn check_path(&self, spec: &EntitySpec, path: &[String]) -> Result<(), ODataError> {
         let mut result = Ok(());
         visit_path(&self.ddic, spec, path, &mut |from, name, to| {
             if result.is_ok() {
@@ -207,9 +223,8 @@ impl Rights {
     }
 
     /// Darf der Benutzer diesen Satz lesen? Sonst 404, als gaebe es ihn nicht.
-    pub(super) async fn readable(
+    pub(crate) async fn readable(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         record: &DataRecord,
     ) -> Result<(), ODataError> {
@@ -217,16 +232,16 @@ impl Rights {
             Scope::All => Ok(()),
             Scope::None => Err(denied(spec, Right::Read)),
             Scope::Owners(users) => {
-                let (root, root_record) = self.root(state, spec, record).await?;
+                let (root, root_record) = self.root(spec, record).await?;
                 if owned_by(&users, owner(&root, &root_record)) {
                     return Ok(());
                 }
-                let state = if record.is_active_entity() {
+                let version = if record.is_active_entity() {
                     "active"
                 } else {
                     "draft"
                 };
-                let path = format!("{}/{state}/{}", spec.setname(), record.id());
+                let path = format!("{}/{version}/{}", spec.setname(), record.id());
                 Err(ODataError::from_store(StoreError::not_found(path)))
             }
         }
@@ -235,7 +250,6 @@ impl Rights {
     /// Oberster Satz der Komposition im selben Entwurfszustand.
     async fn root(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         record: &DataRecord,
     ) -> Result<(EntitySpec, DataRecord), ODataError> {
@@ -243,7 +257,7 @@ impl Rights {
         while self.ddic.owning_relationship(spec.name()).is_some() {
             let active = record.is_active_entity();
             let reference = self.parent_column(&spec).and_then(|name| record.get(&name));
-            (spec, record) = self.parent(state, &spec, reference, active).await?;
+            (spec, record) = self.parent(&spec, reference, active).await?;
         }
         Ok((spec, record))
     }
@@ -256,7 +270,6 @@ impl Rights {
 
     async fn parent(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         reference: Option<Value>,
         active: bool,
@@ -275,16 +288,22 @@ impl Rights {
         let reference = reference.as_ref().and_then(Value::as_str);
         let id = KeyValue::parse(reference.ok_or_else(missing)?);
         let key = EntityKey::new(id, active || !parent.draft_enabled());
-        let record = read(state, parent, &key).await?;
+        let record = self.read(parent, &key).await?;
         Ok((parent.clone(), record))
+    }
+
+    async fn read(&self, spec: &EntitySpec, key: &EntityKey) -> Result<DataRecord, ODataError> {
+        self.store
+            .read_entity(&spec.setname(), key, &ODataQuery::new())
+            .await
+            .map_err(ODataError::from_store)
     }
 
     // -- Schreiben ------------------------------------------------------------
 
     /// Prueft das Recht am vorhandenen Satz `key`.
-    pub(super) async fn check(
+    pub(crate) async fn check(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         key: &EntityKey,
         right: Right<'_>,
@@ -292,27 +311,26 @@ impl Rights {
         if self.access.is_none() {
             return Ok(());
         }
-        let record = read(state, spec, key).await?;
-        self.readable(state, spec, &record).await?;
-        self.check_record(state, spec, &record, right).await
+        self.enter(spec)?;
+        let record = self.read(spec, key).await?;
+        self.readable(spec, &record).await?;
+        self.check_record(spec, &record, right).await
     }
 
     /// Wie [`Self::check`] fuer einen Satz, den der Benutzer lesen darf.
-    pub(super) async fn check_record(
+    pub(crate) async fn check_record(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         record: &DataRecord,
         right: Right<'_>,
     ) -> Result<(), ODataError> {
-        self.check_change(state, spec, record, right, None).await
+        self.check_change(spec, record, right, None).await
     }
 
     /// `new_owner` ist der `Owner`, den der Satz bekommen soll. Er muss wie der bisherige in der
     /// Stufe liegen. Bei Entwuerfen zaehlt zusaetzlich der aktive Satz, ohne ihn das Anlegen.
     async fn check_change(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         record: &DataRecord,
         right: Right<'_>,
@@ -321,7 +339,10 @@ impl Rights {
         if self.access.is_none() {
             return Ok(());
         }
-        let (root, root_record) = self.root(state, spec, record).await?;
+        if record.is_active_entity() && self.scope(spec, right) == Scope::All {
+            return Ok(());
+        }
+        let (root, root_record) = self.root(spec, record).await?;
         let is_root = root.name() == spec.name();
         let mut right = if is_root { right } else { Right::Update };
         let mut owners = vec![owner(&root, &root_record)];
@@ -331,7 +352,7 @@ impl Rights {
                 return Ok(());
             }
             let active = EntityKey::new(root_record.id(), true);
-            let edited = match state
+            let edited = match self
                 .store
                 .read_entity(&root.setname(), &active, &ODataQuery::new())
                 .await
@@ -361,9 +382,8 @@ impl Rights {
 
     /// Darf der Benutzer einen Satz mit diesen Werten anlegen? `body` ist die Fassung fuer den
     /// Store, mit Schluessel unter `ID` und Entwurfszustand.
-    pub(super) async fn check_create(
+    pub(crate) async fn check_create(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         body: &Value,
     ) -> Result<(), ODataError> {
@@ -377,15 +397,12 @@ impl Rights {
                     continue;
                 }
                 let key = EntityKey::new(KeyValue::parse(id), active);
-                match state
+                match self
                     .store
                     .read_entity(&spec.setname(), &key, &ODataQuery::new())
                     .await
                 {
-                    Ok(record) => {
-                        self.check_record(state, spec, &record, Right::Update)
-                            .await?
-                    }
+                    Ok(record) => self.check_record(spec, &record, Right::Update).await?,
                     Err(StoreError::NotFound { .. }) => {}
                     Err(error) => return Err(ODataError::from_store(error)),
                 }
@@ -394,7 +411,7 @@ impl Rights {
         if let Some(column) = self.parent_column(spec) {
             let active = !spec.draft_enabled() || body["IsActiveEntity"] == Value::Bool(true);
             return self
-                .check_parent(state, spec, body.get(&column).cloned(), active)
+                .check_parent(spec, body.get(&column).cloned(), active)
                 .await;
         }
         match self.scope(spec, Right::Create) {
@@ -413,20 +430,24 @@ impl Rights {
     /// Einen Satz unter diesen uebergeordneten zu haengen heisst, ihn zu aendern.
     async fn check_parent(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         reference: Option<Value>,
         active: bool,
     ) -> Result<(), ODataError> {
-        let (parent, record) = self.parent(state, spec, reference, active).await?;
-        self.readable(state, &parent, &record).await?;
-        self.check_record(state, &parent, &record, Right::Update)
-            .await
+        if let Some(parent) = self
+            .ddic
+            .owning_relationship(spec.name())
+            .and_then(|relationship| self.ddic.active_entity(relationship.one()))
+        {
+            self.enter(parent)?;
+        }
+        let (parent, record) = self.parent(spec, reference, active).await?;
+        self.readable(&parent, &record).await?;
+        self.check_record(&parent, &record, Right::Update).await
     }
 
-    pub(super) async fn check_patch(
+    pub(crate) async fn check_patch(
         &self,
-        state: &AppState,
         spec: &EntitySpec,
         key: &EntityKey,
         body: &Value,
@@ -434,52 +455,45 @@ impl Rights {
         if self.access.is_none() {
             return Ok(());
         }
-        let record = read(state, spec, key).await?;
-        self.readable(state, spec, &record).await?;
+        self.enter(spec)?;
+        let record = self.read(spec, key).await?;
+        self.readable(spec, &record).await?;
+        self.check_patch_record(spec, &record, body).await
+    }
+
+    /// Wie [`Self::check_patch`] fuer einen Satz, den der Benutzer lesen darf.
+    pub(crate) async fn check_patch_record(
+        &self,
+        spec: &EntitySpec,
+        record: &DataRecord,
+        body: &Value,
+    ) -> Result<(), ODataError> {
         if let Some(column) = self.parent_column(spec) {
-            self.check_record(state, spec, &record, Right::Update)
-                .await?;
+            self.check_record(spec, record, Right::Update).await?;
             return match body.get(&column) {
                 Some(parent) => {
                     let active = record.is_active_entity();
-                    self.check_parent(state, spec, Some(parent.clone()), active)
-                        .await
+                    self.check_parent(spec, Some(parent.clone()), active).await
                 }
                 None => Ok(()),
             };
         }
         let new_owner = body.get(owner_column(spec.name())).map(uuid);
-        self.check_change(state, spec, &record, Right::Update, new_owner)
+        self.check_change(spec, record, Right::Update, new_owner)
             .await
     }
 
     /// Eigenen Entwurf darf der Benutzer auch dann verwerfen, wenn er den Satz nicht mehr lesen
     /// darf. Untergeordnete Saetze gehoeren zum Entwurf darueber.
-    pub(super) async fn is_own_draft(
-        &self,
-        state: &AppState,
-        spec: &EntitySpec,
-        key: &EntityKey,
-    ) -> bool {
+    pub(crate) async fn is_own_draft(&self, spec: &EntitySpec, key: &EntityKey) -> bool {
         self.access.is_some()
             && !key.is_active_entity
             && self.parent_column(spec).is_none()
-            && read(state, spec, key)
+            && self
+                .read(spec, key)
                 .await
                 .is_ok_and(|record| is_own_draft(&record))
     }
-}
-
-async fn read(
-    state: &AppState,
-    spec: &EntitySpec,
-    key: &EntityKey,
-) -> Result<DataRecord, ODataError> {
-    state
-        .store
-        .read_entity(&spec.setname(), key, &ODataQuery::new())
-        .await
-        .map_err(ODataError::from_store)
 }
 
 fn is_own_draft(record: &DataRecord) -> bool {
@@ -542,7 +556,7 @@ fn forbidden(message: String) -> ODataError {
 
 /// Meldet jede Navigation am Anfang des Pfads als (Quelle, Name, Ziel) und liefert die letzte
 /// erreichte Entitaet.
-pub(super) fn visit_path<'a>(
+pub(crate) fn visit_path<'a>(
     ddic: &'a DataDictionary,
     spec: &'a EntitySpec,
     path: &[String],
@@ -564,7 +578,7 @@ pub(super) fn visit_path<'a>(
 
 /// [`visit_path`] fuer alle Pfade eines Ausdrucks. `variable` ist die Variable des umgebenden
 /// Lambda-Ausdrucks mit ihrer Entitaet.
-pub(super) fn visit_expression(
+pub(crate) fn visit_expression(
     ddic: &DataDictionary,
     spec: &EntitySpec,
     expr: &Expr,

@@ -3,6 +3,8 @@
 //! [`current`] ermittelt sie einmal je Anfrage aus den Rollen des Modells, den Zuordnungen und
 //! der Organisation. [`Access::scope`] sagt, fuer welche Saetze ein Recht gilt.
 
+pub mod routes;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, OnceLock};

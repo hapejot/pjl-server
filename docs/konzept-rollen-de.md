@@ -111,10 +111,11 @@ Den ersten Administrator bestimmt der Startparameter `ADMIN_USERS`, eine Liste v
 - **Skripte:** Geprüft wird, was der Benutzer selbst auslöst. Smalltalk- und Rhai-Skripte dürfen danach wie heute alle Entitäten lesen und schreiben. Wer eine Aktion freigibt, gibt also alles frei, was ihr Skript tut.
 - **Weiterleitungen** (`/proxy/...`) brauchen das Leserecht für ihren Satz.
 - **Technische Seiten:** `/status`, `/status/logs`, `/Service/reload`, `/Service/info` und `/ddic/diagram` nur für Administratoren. Die 3270-Schnittstelle kennt keinen Benutzer und bleibt außen vor; sie ist standardmäßig aus und lauscht nur lokal.
+- **Oberfläche und Modell** bleiben ohne Rolle erreichbar: Startseite, statische Dateien, App-Dateien, `site.json`, `/flp/me` und `$metadata`. Sie enthalten keine Datensätze.
 
 Verknüpfte Listen, für deren Entität das Leserecht fehlt, sind leer. Ein `POST` mit vorhandenem Schlüssel überschreibt den Satz und braucht deshalb `update` für ihn.
 
-Fehlt das Recht für die Entität ganz oder ist der Satz lesbar, aber nicht änderbar, antwortet der Server mit 403 und nennt Entität und Recht. Ist ein einzelner Satz nicht lesbar, antwortet er mit 404, als gäbe es ihn nicht.
+Fehlt das Recht für die Entität ganz oder ist der Satz lesbar, aber nicht änderbar, antwortet der Server mit 403 und nennt Entität und Recht. Ohne jedes Leserecht für die Entität gilt das auch für Schlüssel, die es nicht gibt; die Antwort verrät also nicht, welche vergeben sind. Ist ein einzelner Satz nicht lesbar, antwortet er mit 404, als gäbe es ihn nicht.
 
 ### JSON-Import
 
@@ -122,7 +123,7 @@ Fehlt das Recht für die Entität ganz oder ist der Satz lesbar, aber nicht änd
 |---|---|
 | Importe ansehen | `read` auf `JsonImport` |
 | Importe und Skripte pflegen | `create`, `update`, `delete` auf `JsonImport` |
-| Import oder Probelauf starten | Aktion `import` auf `JsonImport` |
+| Import oder Probelauf starten | Aktion `import` und `read` auf `JsonImport` |
 | Zielentität abgleichen | `read` mit Stufe `all` auf der Zielentität |
 | Verweise über den Namen auflösen | `read` mit Stufe `all` auf der verknüpften Entität |
 | Neue Sätze anlegen | `create` auf der Zielentität |
@@ -164,8 +165,8 @@ Die Prüfung sitzt deshalb in der Anfrageverarbeitung, bevor der Store aufgerufe
 
 Der Nachteil: Ein neuer Zugang kann die Prüfung vergessen. Zwei Maßnahmen dagegen:
 
-- Jede Route wird mit ihrem nötigen Recht registriert. Ohne Angabe ist sie nur für Administratoren erreichbar. Das gilt auch für Routen aus Erweiterungen.
-- Ein Test ruft jeden Zugang mit einem Benutzer ohne Rolle auf und erwartet eine Ablehnung.
+- Für jede Route ist festgelegt, ob sie offen ist, selbst prüft oder nur Administratoren zusteht. Ohne Angabe ist sie nur für Administratoren erreichbar. Das gilt auch für Routen aus Erweiterungen; die Angaben für eingebaute Routen können sie nicht ändern.
+- Ein Test ruft jeden Zugang mit einem Benutzer ohne Rolle auf und erwartet eine Ablehnung, außer bei Oberfläche und Modell.
 
 ### Rechte eines Benutzers
 

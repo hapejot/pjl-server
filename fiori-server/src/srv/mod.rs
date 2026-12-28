@@ -29,7 +29,7 @@ mod metadata;
 use metadata::metadata;
 
 mod annotations;
-mod rights;
+pub(crate) mod rights;
 mod value_help;
 use crate::access::Right;
 use rights::{Rights, Rows};
@@ -493,7 +493,11 @@ fn format_field_value(f: &FieldSpec) -> String {
 }
 
 /// Serve an HTML page describing the current data dictionary.
-async fn info(State(state): State<AppState>) -> impl IntoResponse {
+async fn info(State(state): State<AppState>) -> Response {
+    // Auch hier, denn Teile eines `$batch` gehen nicht durch die Sperre der Routen.
+    if let Err(response) = crate::access::routes::ensure_admin(&state).await {
+        return response;
+    }
     let html = render_info_page(&state);
     info!("serving HTML data dictionary page");
     (
@@ -503,6 +507,7 @@ async fn info(State(state): State<AppState>) -> impl IntoResponse {
         ],
         Html(html),
     )
+        .into_response()
 }
 
 async fn log_request(req: axum::extract::Request, next: Next) -> Response {
@@ -542,7 +547,10 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Das Data Dictionary aus dem Storage neu aufbauen.
-async fn reload(State(state): State<AppState>) -> impl IntoResponse {
+async fn reload(State(state): State<AppState>) -> Response {
+    if let Err(response) = crate::access::routes::ensure_admin(&state).await {
+        return response;
+    }
     let ddic = state.reload();
     info!("data dictionary reloaded");
     to_json_response(json!({
@@ -551,6 +559,7 @@ async fn reload(State(state): State<AppState>) -> impl IntoResponse {
         "relationships": ddic.relationships().count(),
         "apps": ddic.apps().count(),
     }))
+    .into_response()
 }
 
 fn parse_filter_option(raw: &str) -> Result<Expr, ODataError> {
@@ -744,10 +753,10 @@ fn entity_spec_for_segment(state: &AppState, s: &PathSegment) -> Result<EntitySp
 }
 
 #[derive(Debug)]
-struct ODataError {
-    status: StatusCode,
+pub(crate) struct ODataError {
+    pub(crate) status: StatusCode,
     code: &'static str,
-    message: String,
+    pub(crate) message: String,
 }
 
 impl ODataError {
@@ -1221,7 +1230,7 @@ async fn follow_segment(
                 Err(StoreError::NotFound { .. }) => return Ok(Cursor::Empty),
                 Err(e) => return Err(ODataError::from_store(e)),
             };
-            match rights.readable(state, &spec, &record).await {
+            match rights.readable(&spec, &record).await {
                 Ok(()) => Ok(Cursor::Entity {
                     spec,
                     set,
@@ -1547,13 +1556,14 @@ async fn read_single(
         .ok_or_else(|| ODataError::not_found(format!("Unknown entity set '{set}'")))?;
     validate_query(state, spec, query)?;
     let rights = Rights::of(state).await?;
+    rights.enter(spec)?;
     let query = &apply_expand_search(&ddic, spec, &rights.restrict(spec, query)?)?;
     let mut record = state
         .store
         .read_entity(set, key, query)
         .await
         .map_err(ODataError::from_store)?;
-    rights.readable(state, spec, &record).await?;
+    rights.readable(spec, &record).await?;
     expand_designer_rows(state, spec, set, std::slice::from_mut(&mut record), query).await?;
     Ok(record)
 }
@@ -1824,7 +1834,7 @@ async fn post_handler(
             to_store_body(&spec, &mut body);
             let allowed = async {
                 let rights = Rights::of(&state).await?;
-                rights.check_create(&state, &spec, &body).await
+                rights.check_create(&spec, &body).await
             };
             if let Err(e) = allowed.await {
                 return e.into_response();
@@ -1862,7 +1872,7 @@ async fn post_handler(
                 let allowed = async {
                     let rights = Rights::of(&state).await?;
                     let right = Right::Action(action_name);
-                    rights.check(&state, &spec, &key, right).await
+                    rights.check(&spec, &key, right).await
                 };
                 if let Err(e) = allowed.await {
                     return e.into_response();
@@ -1913,7 +1923,7 @@ async fn post_handler(
             let allowed = async {
                 let rights = Rights::of(&state).await?;
                 let right = Right::Action(action_name);
-                rights.check_record(&state, &spec, &record, right).await
+                rights.check_record(&spec, &record, right).await
             };
             if let Err(error) = allowed.await {
                 return error.into_response();
@@ -1975,7 +1985,7 @@ async fn draft_action(
     }
     // Einen Entwurf ohne aktiven Satz zu aktivieren zaehlt als Anlegen.
     let rights = Rights::of(state).await?;
-    rights.check(state, spec, key, Right::Update).await?;
+    rights.check(spec, key, Right::Update).await?;
     match action {
         "draftEdit" => {
             let r = state
@@ -2084,7 +2094,7 @@ async fn create_in_navigation(
     let rights = Rights::of(state).await?;
     let mut stored = body.clone();
     to_store_body(target, &mut stored);
-    rights.check_create(state, target, &stored).await?;
+    rights.check_create(target, &stored).await?;
     let created = state
         .store
         .create_entity(&target.setname(), &body)
@@ -2170,7 +2180,7 @@ async fn patch_handler(
     to_store_body(&spec, &mut body);
     let allowed = async {
         let rights = Rights::of(&state).await?;
-        rights.check_patch(&state, &spec, &ekey, &body).await
+        rights.check_patch(&spec, &ekey, &body).await
     };
     if let Err(e) = allowed.await {
         return e.into_response();
@@ -2205,7 +2215,7 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
         let spec = entity_spec_for_segment(state, segment)?;
         if !segment.keys.is_empty() {
             let key = entity_key(&spec, segment)?;
-            if rights.is_own_draft(state, &spec, &key).await {
+            if rights.is_own_draft(&spec, &key).await {
                 return delete_record(state.store.as_ref(), &state.ddic(), &segment.name, &key)
                     .await
                     .map_err(ODataError::from_store);
@@ -2224,7 +2234,7 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
         ));
     };
     rights
-        .check_record(state, &spec, &record, Right::Delete)
+        .check_record(&spec, &record, Right::Delete)
         .await?;
     let ddic = state.ddic();
     // Nur die direkte Anfrage pruefen: mit der Elternentitaet verschwinden alle Zeilen.

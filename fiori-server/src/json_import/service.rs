@@ -19,14 +19,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use spec::data_dictionary::DataDictionary;
 use spec::json_import::{JSON_IMPORT, JSON_IMPORT_SET, MATCH_FIELDS, NAME, SCRIPT, TARGET_ENTITY};
+use spec::role::IMPORT_ACTION;
 use tokio::sync::Mutex;
 use tracing::{error, info};
 use uuid::Uuid;
 
-use super::{Definition, ImportError, Mode, active_only, import, validate};
+use super::{Definition, ImportError, Mode, active_only, import_as, validate};
 use crate::AppState;
-use crate::extension::Extension;
+use crate::access::Right;
+use crate::extension::{Extension, RouteAccess};
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
+use crate::srv::{ODataError, rights::Rights};
 use crate::system_user::CURRENT_USER;
 
 /// Dialog zum Hochladen (UI5-Modul `jsonimport/ext/ImportDialog`).
@@ -73,6 +76,13 @@ impl Extension for JsonImportExtension {
                 sandbox: self.sandbox.clone(),
                 running: self.running.clone(),
             })
+    }
+
+    fn route_access(&self) -> Vec<(&'static str, RouteAccess)> {
+        vec![
+            ("/import/{id}", RouteAccess::Checked),
+            ("/ext/jsonimport/ImportDialog.js", RouteAccess::Open),
+        ]
     }
 
     fn hooks(&self) -> Vec<Arc<dyn Hook>> {
@@ -167,6 +177,14 @@ async fn run(
         ));
     }
     let id = Uuid::parse_str(id).map_err(|_| bad_request("Ungueltige ID"))?;
+    let key = EntityKey::new(id, true);
+    let ddic = state.app.ddic();
+    let denied = |error: ODataError| (error.status, error.message);
+    let rights = Rights::of(&state.app).await.map_err(denied)?;
+    if let Some(entity) = ddic.active_entity(JSON_IMPORT) {
+        let right = Right::Action(IMPORT_ACTION);
+        rights.check(entity, &key, right).await.map_err(denied)?;
+    }
     let body = body.map_err(|error| match error.status() {
         StatusCode::PAYLOAD_TOO_LARGE => (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -178,11 +196,7 @@ async fn run(
     let _running = state.running.lock().await;
     let store = state.app.store.as_ref();
     let record = store
-        .read_entity(
-            JSON_IMPORT_SET,
-            &EntityKey::new(id, true),
-            &ODataQuery::new(),
-        )
+        .read_entity(JSON_IMPORT_SET, &key, &ODataQuery::new())
         .await
         .map_err(|error| match error {
             StoreError::NotFound { .. } => (
@@ -192,9 +206,10 @@ async fn run(
             error => internal(&error),
         })?;
     let definition = definition(|field| record.get(field));
-    let report = import(
+    let report = import_as(
+        Some(&rights),
         store,
-        &state.app.ddic(),
+        &ddic,
         &state.sandbox,
         &definition,
         &body,
@@ -203,6 +218,7 @@ async fn run(
     .await
     .map_err(|error| match error {
         ImportError::Store(error) => internal(&error),
+        error @ ImportError::Forbidden(_) => (StatusCode::FORBIDDEN, error.to_string()),
         ImportError::Script(JqError::Process(error)) => internal(&error),
         error => (StatusCode::BAD_REQUEST, error.to_string()),
     })?;

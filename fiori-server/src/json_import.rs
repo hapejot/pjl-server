@@ -25,6 +25,7 @@ use spec::organization::{ORG_UNIT, USER_ROLE};
 use spec::system_user::{SYSTEM_USER, fk_column, is_read_only_audit_field};
 use spec::{EntitySpec, system_user};
 
+use crate::srv::rights::Rights;
 use match_fields::{MatchField, Transform};
 use references::References;
 
@@ -51,6 +52,8 @@ pub enum Mode {
 pub enum ImportError {
     #[error("{0}")]
     Definition(String),
+    #[error("{0}")]
+    Forbidden(String),
     #[error(transparent)]
     Script(#[from] JqError),
     #[error("Das Skript muss genau eine Liste von Saetzen liefern: {0}")]
@@ -244,8 +247,8 @@ pub async fn validate(
     Ok(sandbox.check(&definition.script).await?)
 }
 
-/// Fuehrt den Import aus. `ddic` muss aktiviert sein, `store` der aeusserste Store,
-/// damit die Hooks der Zielentitaet laufen.
+/// Fuehrt den Import ohne Rechtepruefung aus. `ddic` muss aktiviert sein, `store` der aeusserste
+/// Store, damit die Hooks der Zielentitaet laufen.
 pub async fn import(
     store: &dyn DraftDataStore,
     ddic: &DataDictionary,
@@ -254,7 +257,24 @@ pub async fn import(
     input: &[u8],
     mode: Mode,
 ) -> Result<Report, ImportError> {
+    import_as(None, store, ddic, sandbox, definition, input, mode).await
+}
+
+/// Wie [`import`] mit den Rechten des Benutzers. Er muss alle Saetze der Zielentitaet lesen
+/// duerfen, sonst wuerde der Abgleich vorhandene uebersehen und doppelt anlegen.
+pub(crate) async fn import_as(
+    rights: Option<&Rights>,
+    store: &dyn DraftDataStore,
+    ddic: &DataDictionary,
+    sandbox: &Sandbox,
+    definition: &Definition,
+    input: &[u8],
+    mode: Mode,
+) -> Result<Report, ImportError> {
     let target = Target::new(ddic, definition).map_err(ImportError::Definition)?;
+    if let Some(message) = unreadable(rights, ddic, &target.set) {
+        return Err(ImportError::Forbidden(message));
+    }
     let mut output = sandbox.run(&definition.script, input).await?;
     let rows = match (output.pop(), output.len()) {
         (Some(Value::Array(rows)), 0) => rows,
@@ -269,7 +289,7 @@ pub async fn import(
     };
 
     let mut report = Report::new(mode);
-    let writes = plan(store, ddic, &target, &rows, &mut report).await?;
+    let writes = plan(rights, store, ddic, &target, &rows, &mut report).await?;
     for (row, write) in writes {
         let result = match (&write, mode) {
             (_, Mode::Check) => Ok(()),
@@ -303,6 +323,7 @@ enum Write {
 /// Prueft alle Saetze und legt fest, was zu schreiben ist. Liefert die Schreibvorgaenge
 /// mit der Position in der Datei.
 async fn plan(
+    rights: Option<&Rights>,
     store: &dyn DraftDataStore,
     ddic: &DataDictionary,
     target: &Target,
@@ -317,7 +338,7 @@ async fn plan(
     }
     let mut ids: HashSet<String> = existing.iter().map(|r| r.id().to_string()).collect();
 
-    let mut references = References::new(store, ddic, &target.schema);
+    let mut references = References::new(rights, store, ddic, &target.schema);
     // Abgleich -> (Position, Inhalt) des ersten Satzes aus der Datei.
     let mut seen: HashMap<MatchKey, (usize, Content)> = HashMap::new();
     let mut writes = Vec::new();
@@ -391,9 +412,51 @@ async fn plan(
             );
             continue;
         }
+        if let Some(message) =
+            denied(rights, ddic, target, &write, matches.first().copied()).await?
+        {
+            report.fail(row, message);
+            continue;
+        }
         writes.push((row, write));
     }
     Ok(writes)
+}
+
+/// Meldung, wenn der Benutzer nicht alle Saetze des Sets lesen darf.
+fn unreadable(rights: Option<&Rights>, ddic: &DataDictionary, set: &str) -> Option<String> {
+    let entity = ddic.active_entity_by_setname(set)?;
+    let readable = rights.is_none_or(|rights| rights.reads_all(entity));
+    (!readable).then(|| {
+        format!(
+            "Der Import braucht das Leserecht für alle Sätze von '{}'",
+            entity.name()
+        )
+    })
+}
+
+/// Meldung, wenn der Benutzer diesen Satz nicht anlegen oder aendern darf.
+async fn denied(
+    rights: Option<&Rights>,
+    ddic: &DataDictionary,
+    target: &Target,
+    write: &Write,
+    record: Option<&DataRecord>,
+) -> Result<Option<String>, StoreError> {
+    let (Some(rights), Some(entity)) = (rights, ddic.active_entity_by_setname(&target.set)) else {
+        return Ok(None);
+    };
+    let result = match (write, record) {
+        (Write::Patch(_, patch), Some(record)) => {
+            rights.check_patch_record(entity, record, patch).await
+        }
+        (Write::Create(body) | Write::Patch(_, body), _) => rights.check_create(entity, body).await,
+    };
+    match result {
+        Ok(()) => Ok(None),
+        Err(error) if error.status.is_server_error() => Err(StoreError::Metadata(error.message)),
+        Err(error) => Ok(Some(error.message)),
+    }
 }
 
 /// Felder pruefen, Werte umwandeln, Verweise aufloesen.

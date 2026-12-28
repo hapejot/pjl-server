@@ -601,7 +601,7 @@ pub(crate) fn wrap_store(
     Ok(Extender::chain(store, hooks.into_iter().rev()))
 }
 
-fn router(
+pub(crate) fn router(
     state: AppState,
     config: &ServerConfig,
     fiori: Arc<dyn file_repo::FileRepository>,
@@ -627,6 +627,13 @@ fn router(
         .with_state(state.clone());
     for ext in state.extensions.iter() {
         app = app.merge(ext.routes(state.clone()));
+    }
+    if config.roles {
+        // Vor dem Fallback: Statische Dateien darf jeder laden.
+        app = app.layer(axum::middleware::from_fn_with_state(
+            crate::access::routes::Gate::new(state),
+            crate::access::routes::check,
+        ));
     }
     app.fallback(crate::repo_serve::fallback(fiori))
         .layer(axum::middleware::from_fn_with_state(

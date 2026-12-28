@@ -55,6 +55,19 @@ pub async fn run_with(
         }
     }
 
+    if config.roles {
+        anyhow::ensure!(
+            !config.admin_users.is_empty(),
+            "ROLES braucht ADMIN_USERS, sonst kann niemand Rollen zuordnen"
+        );
+        if !config.auth_required {
+            tracing::warn!(
+                "ROLES ohne AUTH_REQUIRED: Anfragen ohne Benutzer-Header laufen als '{}'",
+                spec::system_user::DEFAULT_USERNAME
+            );
+        }
+    }
+
     let sources = crate::sources::resolve(&config).context("cannot resolve sources")?;
     let base = load_dictionary(&config, &sources)?;
 
@@ -89,6 +102,9 @@ pub async fn run_with(
             crate::extension::find_action(&extensions, &entity.setname(), action).is_some()
         })
         .map_err(|e| anyhow::anyhow!("ungueltige Rolle: {e}"))?;
+    }
+    if config.roles {
+        extensions.push(Arc::new(crate::access::RolesExtension::new(&base)));
     }
     let mut designer_store = None;
     let (inner, sqlite) = if config.designer {
@@ -128,6 +144,9 @@ pub async fn run_with(
     if !config.designer {
         seed_value_lists(store.as_ref(), &base).await?;
         seed_entities(store.as_ref(), &base).await?;
+        if config.roles {
+            crate::access::warn_unknown_roles(store.as_ref(), &base).await?;
+        }
     }
     let mut state = AppState::new(store, config.clone(), base).with_extensions(extensions);
     if let Some(store) = designer_store {
@@ -439,6 +458,11 @@ fn load_dictionary(
     // Vor der Benutzerverwaltung, damit auch diese Entitaet Audit-Felder bekommt.
     if config.json_import {
         ddic.inject_json_import()
+            .map_err(|e| anyhow::anyhow!("'{}': {e}", file.label))?;
+    }
+    // Nach dem Import, damit die neuen Entitaeten dort keine moeglichen Ziele sind.
+    if config.roles {
+        ddic.inject_organization()
             .map_err(|e| anyhow::anyhow!("'{}': {e}", file.label))?;
     }
     // Benutzerverwaltung direkt nach dem Einlesen (nur im Speicher).

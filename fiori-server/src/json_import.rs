@@ -21,6 +21,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 use spec::data_dictionary::DataDictionary;
 use spec::json_import::JSON_IMPORT;
+use spec::organization::{ORG_UNIT, USER_ROLE};
 use spec::system_user::{SYSTEM_USER, fk_column, is_read_only_audit_field};
 use spec::{EntitySpec, system_user};
 
@@ -119,7 +120,9 @@ impl Target {
         let entity = ddic
             .active_entity(name)
             .ok_or_else(|| format!("Unbekannte Zielentitaet '{name}'"))?;
-        if [SYSTEM_USER, JSON_IMPORT].contains(&name) || is_value_list(ddic, entity) {
+        // Rollen und Organisation bestimmen die Rechte, die pflegt nur der Administrator.
+        let system = [SYSTEM_USER, JSON_IMPORT, ORG_UNIT, USER_ROLE];
+        if system.contains(&name) || is_value_list(ddic, entity) {
             return Err(format!("'{name}' ist als Zielentitaet nicht erlaubt"));
         }
         let schema = spec_schema::schema_from_ddic(ddic).map_err(|error| error.to_string())?;
@@ -220,7 +223,7 @@ async fn active_records(
 }
 
 /// Ohne diesen Filter verdeckt ein offener Entwurf den aktiven Satz.
-fn active_only() -> ODataQuery {
+pub(crate) fn active_only() -> ODataQuery {
     ODataQuery::new().filter(Expr::BinaryOp {
         op: BinOp::Eq,
         left: Box::new(Expr::Identifier("IsActiveEntity".into())),

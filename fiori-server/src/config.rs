@@ -88,6 +88,16 @@ pub struct Cli {
     #[arg(long, env = "JSON_IMPORT", value_parser = clap::builder::BoolishValueParser::new())]
     pub json_import: bool,
 
+    /// Rollen und Rechte (`docs/konzept-rollen-de.md`). Standard: aus. Braucht
+    /// `ADMIN_USERS`. Nicht im Designer.
+    #[arg(long, env = "ROLES", value_parser = clap::builder::BoolishValueParser::new())]
+    pub roles: bool,
+
+    /// Benutzernamen, die immer Administrator sind, mehrere mit Komma getrennt. Wirkt nur
+    /// mit `ROLES`.
+    #[arg(long, env = "ADMIN_USERS", value_delimiter = ',')]
+    pub admin_users: Vec<String>,
+
     /// PostgreSQL-Verbindung fuer den Store (`postgres://user:pw@host/db`).
     /// Ohne Angabe laeuft der SQLite-Store in `DATA_DIR`.
     #[arg(long, env = "STORE_PG_URL")]
@@ -141,6 +151,13 @@ impl Cli {
             auth_user_header: self.auth_user_header,
             auth_required: self.auth_required,
             json_import: self.json_import && !self.designer,
+            roles: self.roles && !self.designer,
+            admin_users: self
+                .admin_users
+                .iter()
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .collect(),
             store_pg_url: self.store_pg_url,
             term3270_port: self.term3270_port,
             term3270_bind: self.term3270_bind,
@@ -169,6 +186,10 @@ pub struct ServerConfig {
     pub auth_required: bool,
     /// JSON-Import eingeschaltet (siehe `Cli::json_import`).
     pub json_import: bool,
+    /// Rollen eingeschaltet (siehe `Cli::roles`).
+    pub roles: bool,
+    /// Benutzer, die immer Administrator sind.
+    pub admin_users: Vec<String>,
     /// Ziel-Datenbank des Stores. `None`: SQLite in `data_dir`.
     pub store_pg_url: Option<String>,
     /// 3270-Schnittstelle nur aktiv, wenn gesetzt.
@@ -206,6 +227,8 @@ impl ServerConfig {
             auth_user_header: "X-Forwarded-User".into(),
             auth_required: false,
             json_import: false,
+            roles: false,
+            admin_users: Vec::new(),
             store_pg_url: None,
             term3270_port: None,
             term3270_bind: IpAddr::from([127, 0, 0, 1]),

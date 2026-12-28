@@ -37,3 +37,15 @@ fn model_root_is_required_and_legacy_options_are_rejected() {
         assert!(Cli::try_parse_from(["test", "--model-root", "model", option, "x"]).is_err());
     }
 }
+
+#[test]
+fn roles_are_opt_in_and_off_in_the_designer() {
+    let off = cli(&[]).into_config(ServerMode::Runtime);
+    assert!(!off.roles && off.admin_users.is_empty());
+    let args = ["--roles", "--admin-users", "anna, bernd,,"];
+    let on = cli(&args).into_config(ServerMode::Runtime);
+    assert!(on.roles);
+    assert_eq!(on.admin_users, ["anna", "bernd"]);
+    let designer = cli(&[&args[..], &["--designer"]].concat()).into_config(ServerMode::Runtime);
+    assert!(!designer.roles);
+}

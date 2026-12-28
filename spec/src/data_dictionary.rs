@@ -1394,6 +1394,34 @@ impl DataDictionary {
         Ok(())
     }
 
+    /// Ergaenzt das Dictionary um Organisation und Rollenzuordnung, siehe
+    /// [`crate::organization`]. Muss vor [`Self::inject_system_user`] laufen. Nur im Speicher.
+    pub fn inject_organization(&mut self) -> Result<(), String> {
+        use crate::organization as org;
+
+        for name in [org::ORG_UNIT, org::USER_ROLE, org::ROLE_LIST] {
+            if self.entities.iter().any(|e| e.name == name)
+                || self.value_lists.iter().any(|l| l.name == name)
+            {
+                return Err(format!("Der Name '{name}' ist fuer die Rollen reserviert"));
+            }
+        }
+        let package = crate::system_user::PACKAGE;
+        self.add_package(Package::new(package));
+        self.value_lists.push(org::role_list(&self.roles));
+        self.entities.extend(org::entities(package));
+        self.relationships.extend(org::relationships(package));
+        self.apps.push(App::new(
+            "systemorgunits".into(),
+            "Organization".into(),
+            org::ORG_UNIT.into(),
+            Some("Maintain Organizational Units".into()),
+            Some("sap-icon://org-chart".into()),
+            Package::new(package),
+        ));
+        Ok(())
+    }
+
     /// Ergaenzt das Dictionary um die Benutzerverwaltung: Entitaet `SystemUser`,
     /// Audit-Felder (`Owner`, `CreatedBy`, `ChangedBy`, `CreatedAt`, `ChangedAt`)
     /// auf jeder Entitaet und die App fuer `SystemUser`.

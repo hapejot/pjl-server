@@ -34,6 +34,8 @@ pub mod entity_spec;
 pub mod package;
 /// Beziehungen zwischen Entitaeten.
 pub mod relationship;
+/// Systementitaeten zu den Rollen: Organisation und Zuordnung.
+pub mod organization;
 /// Rollen: Rechte je Entitaet mit Stufen.
 pub mod role;
 pub mod json_import;

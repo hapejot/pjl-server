@@ -56,8 +56,14 @@ async fn version() -> Json<Value> {
 
 /// Aktueller Benutzer aus dem Auth-Header (siehe `crate::auth`).
 async fn me(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode, String)> {
-    crate::system_user::actor_info(state.store.as_ref())
-        .await
+    let info = async {
+        let mut info = crate::system_user::actor_info(state.store.as_ref()).await?;
+        if state.config.roles {
+            info["access"] = crate::access::current(&state).await?.info();
+        }
+        Ok(info)
+    };
+    info.await
         .map(Json)
         .map_err(|e| {
             let status = match &e {

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::json_import::JSON_IMPORT;
+use crate::organization::ORG_UNIT;
 use crate::system_user::SYSTEM_USER;
 use crate::{DataDictionary, EntitySpec};
 
@@ -159,6 +160,14 @@ fn validate_grant(
         SYSTEM_USER if grant.beyond_read().any(|(_, level)| level > Level::None) => {
             return Err("nur 'read' ist moeglich, Benutzer pflegt der Administrator".into());
         }
+        // Fehlt ohne eingeschaltete Rollen ebenfalls im Modell.
+        ORG_UNIT if grant.beyond_read().any(|(_, level)| level > Level::None) => {
+            return Err("nur 'read' ist moeglich, Einheiten pflegt der Administrator".into());
+        }
+        ORG_UNIT if grant.read.needs_owner() => {
+            return Err("fuer 'read' gibt es nur 'none' und 'all'".into());
+        }
+        ORG_UNIT => return Ok(()),
         _ => {}
     }
     if ddic
@@ -236,6 +245,7 @@ mod tests {
                  "delete": "none", "actions": {"close": "org"}},
                 {"entity": "Plain", "read": "all", "create": "all"},
                 {"entity": "SystemUser", "read": "org"},
+                {"entity": "SystemOrgUnit", "read": "all"},
                 {"entity": "JsonImport", "read": "all", "actions": {"import": "own"}},
             ]},
             {"name": "reader", "label": "Lesen", "default": true, "grants": [
@@ -291,6 +301,14 @@ mod tests {
             (
                 json!({"entity": "SystemUser", "read": "all", "update": "own"}),
                 "nur 'read'",
+            ),
+            (
+                json!({"entity": "SystemOrgUnit", "read": "all", "create": "all"}),
+                "nur 'read'",
+            ),
+            (
+                json!({"entity": "SystemOrgUnit", "read": "own"}),
+                "nur 'none' und 'all'",
             ),
         ] {
             let error = grant(value.clone()).unwrap_err();

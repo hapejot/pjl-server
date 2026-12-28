@@ -9,6 +9,7 @@ use javaproperties::Properties;
 use spec::data_dictionary::DataDictionary;
 use spec::entity_spec::DEFAULT_TITLE_FIELD;
 
+pub mod access;
 pub mod auth;
 pub mod batch;
 pub mod config;

@@ -386,7 +386,7 @@ fn lookup_to_app_entity_gets_intent_based_navigation() {
 fn facet_target_uses_the_configured_view() {
     let mut x = EntitySpec::new("Actor", "core", "Actors");
     assert_eq!(
-        facet_target_path(&x, "_ActorSceneMap"),
+        facet_target_path(&DataDictionary::new(), &x, "_ActorSceneMap"),
         "_ActorSceneMap/@UI.LineItem"
     );
     x.add_facet(spec::FacetSpec::new(
@@ -396,7 +396,7 @@ fn facet_target_uses_the_configured_view() {
         vec![],
     ));
     assert_eq!(
-        facet_target_path(&x, "_ActorSceneMap"),
+        facet_target_path(&DataDictionary::new(), &x, "_ActorSceneMap"),
         "_ActorSceneMap/@UI.LineItem#reverse"
     );
     x.set_facets(vec![spec::FacetSpec::new(
@@ -406,7 +406,7 @@ fn facet_target_uses_the_configured_view() {
         vec![],
     )]);
     assert_eq!(
-        facet_target_path(&x, "_ActorSceneMap"),
+        facet_target_path(&DataDictionary::new(), &x, "_ActorSceneMap"),
         "_ActorSceneMap/@UI.LineItem"
     );
 }

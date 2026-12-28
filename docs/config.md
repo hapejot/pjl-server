@@ -133,6 +133,7 @@ Der Abschnitt „List“ einer Entität enthält für jedes Feld genau eine Zeil
 - Wird ein Feld umbenannt, behält es seine Angaben. Wird es gelöscht, entfallen sie, auch in weiteren Ansichten.
 - Angaben zu Feldern, die der Designer nicht kennt, erscheinen mit der Beschriftung „(unbekanntes Feld)“ und bleiben erhalten, bis sie geleert werden.
 - „Additional List Views“ enthält die Spalten weiterer Ansichten, ebenfalls mit Feldern oder Pfaden. Eine Ansicht besteht, solange eine Spalte sie nennt. Filter gelten für alle Ansichten.
+- Auf der Detailseite einer verknüpften Entität zeigt eine Liste die Spalten des Defaults ohne die Verknüpfung zurück: Die Verkaufschancen einer Firma zeigen also weder `account` noch `account/city`. Wäre das die einzige Spalte, bleibt sie stehen. Nennt die Facette unter „List View“ eine Ansicht, gilt diese unverändert, mit `default` also der vollständige Default.
 - `role` einer Ansicht zeigt der Designer nicht an, der Wert bleibt in `ddic.json` erhalten.
 
 Für einen Multiline-Abschnitt, dessen besondere Darstellung erhalten bleiben soll, wird in `EntityFacetSet` eine Facette mit `facet` gleich dem Feldnamen, optionalem `title` und gewünschtem `order` angelegt. In `EntityFacetFieldSet` wird dafür kein Kinddatensatz angelegt; so bleibt es ein eigener Langtext-Abschnitt statt einer normalen Feldgruppe.

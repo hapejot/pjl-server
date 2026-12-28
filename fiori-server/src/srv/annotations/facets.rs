@@ -1,3 +1,4 @@
+use super::list::related_view;
 use super::{Annotation, Collection, PropertyValue, Record, data_field};
 use spec::data_dictionary::DataDictionary;
 use spec::{EntitySpec, FieldSpec, RowState};
@@ -8,10 +9,13 @@ pub const GENERAL_FACET: &str = "General";
 /// Identifikator der Sammel-Facette fuer alle nicht genannten Felder.
 pub const DEFAULT_FACET: &str = "Default";
 
-/// Pfad des LineItems fuer eine Navigations-Facette. Ohne Facetten-Einstellung
-/// (oder mit Ansicht `default`) das unqualifizierte LineItem, sonst `#<ansicht>`.
-pub(crate) fn facet_target_path(x: &EntitySpec, nav: &str) -> String {
+/// Pfad des LineItems fuer eine Navigations-Facette: die Ansicht der Facette (`default` ist
+/// unqualifiziert), sonst die Standardansicht ohne Rueckverknuepfung, siehe `related_view`.
+pub(crate) fn facet_target_path(ddic: &DataDictionary, x: &EntitySpec, nav: &str) -> String {
     info!("facet_target_path: entity={}, nav={}", x.name(), nav);
+    if let Some(view) = related_view(ddic, x, nav) {
+        return format!("{nav}/@UI.LineItem#{}", view.name());
+    }
     match x.facet(nav).and_then(|f| f.view()) {
         Some(view) if view != spec::ListView::DEFAULT => format!("{nav}/@UI.LineItem#{view}"),
         _ => format!("{nav}/@UI.LineItem"),
@@ -131,7 +135,7 @@ pub(crate) fn object_page_sections(
     let mut groups = Vec::new();
     for key in &keys {
         if navs.contains(key) {
-            records.push(hidden_by_row(x, key, list_facet_record(x, key)));
+            records.push(hidden_by_row(x, key, list_facet_record(ddic, x, key)));
             continue;
         }
         let configured_long_text = long_texts
@@ -238,11 +242,11 @@ fn has_configured_long_text_facet(x: &EntitySpec, field: &str) -> bool {
 const LONG_TEXT_SUFFIX: &str = "_LongText";
 
 /// Listenabschnitt (`UI.ReferenceFacet`) fuer eine to-many Navigation.
-fn list_facet_record(x: &EntitySpec, nav: &str) -> Record {
+fn list_facet_record(ddic: &DataDictionary, x: &EntitySpec, nav: &str) -> Record {
     Record::new("UI.ReferenceFacet")
         .add(PropertyValue::new("Label").string(facet_title(x, nav)))
         .add(PropertyValue::new("ID").string(format!("{nav}Section")))
-        .add(PropertyValue::new("Target").annotation_path(facet_target_path(x, nav)))
+        .add(PropertyValue::new("Target").annotation_path(facet_target_path(ddic, x, nav)))
 }
 
 /// Einzel-Verweis auf eine App-Entitaet als semantische Verlinkung:

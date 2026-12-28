@@ -119,6 +119,54 @@ fn navigation_filters_use_postgres_boolean_and_placeholder_syntax() -> anyhow::R
     Ok(())
 }
 
+/// `$orderby` ueber einen Pfad liest den Wert wie `$filter` aus einer Unterabfrage;
+/// eigene Spalten bleiben schlicht und brauchen keinen Alias.
+#[test]
+fn order_by_translates_columns_and_to_one_paths() -> anyhow::Result<()> {
+    use odata::query::{
+        ODataQuery,
+        SortDirection::{Asc, Desc},
+    };
+    let schema = data_store::conformance::schema();
+    let set = schema.set("OrderSet")?;
+    let build = |query: ODataQuery| {
+        Translator::new(set, &POSTGRES)
+            .with_schema(&schema)
+            .order_by(&query)
+            .build()
+    };
+    let plain = build(
+        ODataQuery::new()
+            .order_by("Amount", Asc)
+            .order_by("Status", Desc),
+    )?;
+    assert_eq!(
+        plain.order_by.as_deref(),
+        Some(r#""Amount" ASC NULLS FIRST, "Status" DESC NULLS LAST"#)
+    );
+    assert!(!plain.text.contains(r#"AS "root""#), "{}", plain.text);
+
+    let path = build(ODataQuery::new().order_by("Customer/Name", Asc))?;
+    let order_by = path.order_by.unwrap();
+    assert!(order_by.contains(r#""root"."Customer_ID""#), "{order_by}");
+    assert!(order_by.ends_with("ASC NULLS FIRST"), "{order_by}");
+    assert!(path.text.contains(r#"AS "root""#), "{}", path.text);
+
+    assert_eq!(build(ODataQuery::new())?.order_by, None);
+    for invalid in [
+        "GibtsNicht",
+        "Customer/GibtsNicht",
+        "Customer",
+        "_Items/Material",
+    ] {
+        assert!(
+            build(ODataQuery::new().order_by(invalid, Asc)).is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
 /// Sets ohne Drafts bekommen weder Sibling-Join noch Draft-Flags -
 /// die Spalte `IsActiveEntity` gibt es dort gar nicht.
 #[test]

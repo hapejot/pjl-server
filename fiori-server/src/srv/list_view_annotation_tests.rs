@@ -445,6 +445,25 @@ fn column_priority_becomes_importance_and_width_goes_to_config() {
     );
 }
 
+/// Fiori laesst in Spaltenschluesseln keinen `/` zu und bricht sonst die ganze Liste ab.
+#[test]
+fn width_of_a_path_column_uses_a_valid_key() {
+    let e = active_video(vec![]).list_view(ListView::with_columns(
+        "default",
+        vec![spec::ListColumn::new("agent/city").with_width("10em")],
+    ));
+    let mut ddic = spec::data_dictionary::DataDictionary::empty();
+    ddic.add_package(spec::package::Package::new("core"));
+    ddic.add_entity(e);
+    ddic.activate();
+    let widths = list_column_widths(&ddic, "Video").expect("Breiten");
+    assert_eq!(
+        widths["@com.sap.vocabularies.UI.v1.LineItem"]["columns"]["DataField::agent::city"]
+            ["width"],
+        "10em"
+    );
+}
+
 #[test]
 fn default_and_named_views_get_qualifiers_and_navigation_paths() {
     let e = active_video(vec![

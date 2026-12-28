@@ -20,11 +20,13 @@ use crate::dialect::Dialect;
 pub struct Sql {
     pub text: String,
     pub params: Vec<SqlParam>,
+    /// Ausdruecke fuer `ORDER BY`, ohne das Schluesselwort. Nicht in `text` enthalten.
+    pub order_by: Option<String>,
 }
 
 fn unsupported(what: impl std::fmt::Display) -> StoreError {
     StoreError::Unsupported(format!(
-        "$filter: '{what}' wird vom relationalen Store nicht nach SQL uebersetzt"
+        "'{what}' wird vom relationalen Store nicht nach SQL uebersetzt"
     ))
 }
 
@@ -53,7 +55,7 @@ pub mod query {
         Cardinality, EntitySet, ForeignKeySide, Schema, ID_COLUMN, IS_ACTIVE_COLUMN,
     };
     use data_store::{SqlParam, StoreError};
-    use odata::query::{BinOp, Expr, LambdaKind, ODataQuery};
+    use odata::query::{BinOp, Expr, LambdaKind, ODataQuery, OrderByItem};
 
     use crate::ddl::{quote, DRAFT_ADMIN_COLUMN};
     use crate::dialect::Dialect;
@@ -169,6 +171,7 @@ pub mod query {
         raw_filters: Vec<String>,
         shadow_drafts: bool,
         select: Vec<String>,
+        order_by: Vec<OrderByItem>,
         /// Innerhalb eines Lambda-Ausdrucks gesetzt.
         scope: Option<LambdaScope<'a>>,
         /// Gesetzt, solange ein `any` als Join-Teilmenge uebersetzt wird: to-one-
@@ -191,6 +194,7 @@ pub mod query {
                 raw_filters: vec![],
                 shadow_drafts: false,
                 select: vec![],
+                order_by: vec![],
                 scope: None,
                 lambda_joins: None,
                 path_joins: None,
@@ -235,6 +239,7 @@ pub mod query {
                 conditions.push(shadow_predicate(self.dialect, ""));
             }
             let condition_sql = conditions.join(" AND ");
+            let order_by = if count { None } else { self.order_by_clause()? };
             if !joins.is_empty() {
                 self.root_referenced = true;
             }
@@ -275,7 +280,27 @@ pub mod query {
             Ok(Sql {
                 text: stmt_sql,
                 params: self.params,
+                order_by,
             })
+        }
+
+        /// Ausdruecke fuer `ORDER BY`. Leere Sortierung ergibt `None`.
+        ///
+        /// Eigene Spalten stehen ohne Tabellenalias, ein Pfad ueber einwertige Navigationen
+        /// wird wie in `$filter` zur Unterabfrage. Pfade ueber Collections haben keinen
+        /// eindeutigen Wert und sind ein Fehler.
+        fn order_by_clause(&mut self) -> Result<Option<String>, StoreError> {
+            let mut parts = vec![];
+            for item in std::mem::take(&mut self.order_by) {
+                let path: Vec<String> = item.property.split('/').map(str::to_string).collect();
+                let value = self.field(&path)?;
+                // Die NULL-Ordnung gehoert zur Richtung: sie muss zu
+                // `data_store::query::compare_json` passen, und die Datenbanken
+                // sind sich darin nicht einig.
+                let direction = self.dialect.order_direction(item.direction);
+                parts.push(format!("{value} {direction}"));
+            }
+            Ok((!parts.is_empty()).then(|| parts.join(", ")))
         }
 
         /// `any(...)` als Top-Level-Konjunkt wird zu einem Join gegen die
@@ -891,6 +916,12 @@ pub mod query {
             self
         }
 
+        /// Sortierung aus `$orderby`. Uebersetzt wird sie in [`Self::build`] nach [`Sql::order_by`].
+        pub fn order_by(mut self, query: &ODataQuery) -> Self {
+            self.order_by = query.orderby.clone();
+            self
+        }
+
         pub fn select_is_empty(&self) -> bool {
             self.select.is_empty()
         }
@@ -988,43 +1019,9 @@ pub mod query {
         result
     }
 
-    /// `ORDER BY`-Klausel. Leere Sortierung ergibt `None`.
-    ///
-    /// Die Spalten werden ohne Tabellenalias referenziert. Das bleibt auch
-    /// richtig, wenn das aeussere `SELECT ... FROM (...)` einen Alias traegt
-    /// (bei Lambda-Ausdruecken): die Klausel hat nur diese eine Quelle.
     /// Berechnete Draft-Flags, die nur ueber den Sibling-Join existieren.
     pub fn is_computed_draft_flag(name: &str) -> bool {
         matches!(name, "HasActiveEntity" | "HasDraftEntity")
-    }
-
-    pub fn order_by_clause(
-        set: &EntitySet,
-        dialect: &dyn Dialect,
-        query: &ODataQuery,
-    ) -> Result<Option<String>, StoreError> {
-        if query.orderby.is_empty() {
-            return Ok(None);
-        }
-        let mut parts = vec![];
-        for item in query.orderby.iter() {
-            if item.property.contains('/') {
-                return Err(unsupported(format!("$orderby {}", item.property)));
-            }
-            if !(set.draft_enabled && is_computed_draft_flag(&item.property)) {
-                set.get_column(&item.property)
-                    .map_err(|e| StoreError::Metadata(e.to_string()))?;
-            }
-            // Die NULL-Ordnung gehoert zur Richtung: sie muss zu
-            // `data_store::query::compare_json` passen, und die Datenbanken
-            // sind sich darin nicht einig.
-            parts.push(format!(
-                "{} {}",
-                quote(&item.property),
-                dialect.order_direction(item.direction)
-            ));
-        }
-        Ok(Some(parts.join(", ")))
     }
 
     #[cfg(test)]

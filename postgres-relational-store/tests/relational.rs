@@ -688,6 +688,84 @@ async fn orderby_on_unknown_column_is_an_error() {
     assert!(store.get_collection(ORDERS, &query).await.is_err());
 }
 
+/// `$orderby` ueber eine einwertige Navigation, wie es eine Verknuepfungsspalte der Liste schickt.
+#[tokio::test]
+async fn orderby_follows_a_to_one_navigation() {
+    let store = seeded().await;
+    // Ohne Kunde: NULL steht aufsteigend vorn.
+    store
+        .create_entity(
+            ORDERS,
+            &json!({"ID": uuid(3), "IsActiveEntity": true, "Amount": 1, "Status": "New"}),
+        )
+        .await
+        .unwrap();
+    store
+        .create_entity(
+            "CustomerSet",
+            &json!({"ID": uuid(101), "IsActiveEntity": true, "Name": "Schmidt AG"}),
+        )
+        .await
+        .unwrap();
+    store
+        .create_entity(
+            ORDERS,
+            &json!({"ID": uuid(2), "IsActiveEntity": true, "Customer_ID": uuid(101), "Amount": 480}),
+        )
+        .await
+        .unwrap();
+    let amounts = async |query: ODataQuery| {
+        let rows = store.get_collection(ORDERS, &query).await.unwrap();
+        rows.iter()
+            .map(|row| row["Amount"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    use SortDirection::{Asc, Desc};
+    let by_name = |direction| ODataQuery::new().order_by("Customer/Name", direction);
+    assert_eq!(amounts(by_name(Asc)).await, [1, 150, 480]);
+    assert_eq!(amounts(by_name(Desc)).await, [480, 150, 1]);
+
+    // Die Navigationsspalte muss nicht in `$select` stehen; Filter und Seiten wirken weiter.
+    let mut query = by_name(Desc).filter(bin(
+        BinOp::Gt,
+        Expr::Identifier("Amount".into()),
+        Expr::Number(100.0),
+    ));
+    query.select = vec!["Amount".into()];
+    query.top = Some(1);
+    assert_eq!(amounts(query).await, [480]);
+
+    // Ein Entwurf des Kunden zaehlt vor dessen aktivem Stand, wie in `$filter`.
+    store
+        .create_entity(
+            "CustomerSet",
+            &json!({"ID": uuid(101), "IsActiveEntity": false, "Name": "Aachen AG"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(amounts(by_name(Asc)).await, [1, 480, 150]);
+
+    // Auch in der Sortierung eines `$expand`.
+    let mut query = ODataQuery::new().expand("_Items");
+    query.expand[0].nested_query.orderby = ODataQuery::new()
+        .order_by("Order/Customer/Name", Asc)
+        .order_by("Material", Desc)
+        .orderby;
+    let rows = store.get_collection(ORDERS, &query).await.unwrap();
+    let order = rows.iter().find(|row| row["Amount"] == 150).unwrap();
+    let materials: Vec<_> = order["_Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| &i["Material"])
+        .collect();
+    assert_eq!(materials, ["M-200", "M-100"]);
+
+    // Eine Collection hat keinen eindeutigen Wert.
+    let query = ODataQuery::new().order_by("_Items/Material", Asc);
+    assert!(store.get_collection(ORDERS, &query).await.is_err());
+}
+
 #[tokio::test]
 async fn not_and_null_comparison_translate() {
     let store = seeded().await;

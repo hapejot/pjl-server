@@ -210,8 +210,8 @@ fn column_record_key(
             col,
             Some((x.name(), "Detail")),
         ),
-        None if is_link_atom(x, col) => format!("DataFieldWithUrl::{col}"),
-        None => format!("DataField::{col}"),
+        None if is_link_atom(x, col) => stable_column_key("DataFieldWithUrl", col, None),
+        None => stable_column_key("DataField", col, None),
     }
 }
 

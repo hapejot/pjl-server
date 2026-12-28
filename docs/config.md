@@ -248,6 +248,46 @@ Der Austausch läuft über das gemeinsame Volume `export`. Der Runtime-Container
 
 `fiori-server/src/auth.rs`: Der Server prüft keine Anmeldung. Ein vorgeschalteter Proxy (z. B. oauth2-proxy) setzt den Header `AUTH_USER_HEADER` (Standard `X-Forwarded-User`). Der Proxy muss diesen Header von Clients entfernen, sonst kann jeder Client die Identität selbst setzen. Mit `AUTH_REQUIRED` antwortet der Server ohne Header mit 401.
 
+Unbekannte Benutzer legt der Server beim ersten Zugriff als aktiven `SystemUser` an. Ohne Header gilt der Default User `none@localhost`.
+
+## 5a. Rollen und Rechte
+
+Ohne weitere Angaben darf jeder aktive Benutzer alles. Mit `ROLES=1` darf er nur noch, was seine Rollen erlauben. Die Rollen selbst stehen in `ddic.json`, siehe `customizing-de.md`, Abschnitt 13. Hintergründe und genaue Regeln stehen in `konzept-rollen-de.md`.
+
+**Einschalten**
+
+1. Rollen in `ddic.json` festlegen.
+2. `ADMIN_USERS` auf die Anmeldenamen der Administratoren setzen, mehrere mit Komma getrennt. Es zählt genau der Name, den der Proxy im Header sendet. Ohne diese Angabe startet der Server mit `ROLES` nicht.
+3. `AUTH_REQUIRED=true` und `ROLES=1` setzen und den Server neu starten.
+4. Als Administrator anmelden und die Rollen zuordnen.
+
+Für die lokale Entwicklung ohne Proxy genügt `ROLES=1` mit `ADMIN_USERS=none@localhost`. Dann ist jeder ohne Header Administrator, für den Betrieb ist das nicht geeignet.
+
+**Voraussetzung im Betrieb:** Der Proxy entfernt den Benutzer-Header aus Anfragen von außen, und der Server ist nicht am Proxy vorbei erreichbar. Sonst kann sich jeder als Administrator ausgeben.
+
+**Zuordnen**
+
+- App „System Users“: Benutzer öffnen, „Bearbeiten“, in der Tabelle „Roles“ je Rolle eine Zeile anlegen und sichern. Die Zahl der Rollen ist nicht begrenzt.
+- App „Organization“: Einheiten anlegen, nur für die Stufe `org` nötig. Die Einheit eines Benutzers steht auf seiner Seite unter „Organizational Unit“, höchstens eine je Benutzer.
+
+Eine geänderte Zuordnung wirkt ab der nächsten Anfrage. Launchpad und offene Apps zeigen neue Kacheln und Buttons erst nach dem Neuladen der Seite. Geänderte Rollen in `ddic.json` brauchen einen Neustart.
+
+**Administrator**
+
+Administrator ist, wer in `ADMIN_USERS` steht oder die eingebaute Rolle `admin` hat. Benutzer aus `ADMIN_USERS` bleiben es unabhängig von der Zuordnung. Nur Administratoren können:
+
+- Benutzer und Einheiten pflegen und Rollen zuordnen
+- Festwertlisten ändern
+- `/status`, `/status/logs`, `/ddic/diagram`, `/Service/info` und `/Service/reload` aufrufen. Das gilt auch für Überwachungswerkzeuge: Sie brauchen einen Benutzer mit dieser Rolle.
+
+**Hinweise**
+
+- Eine Zuordnung zu einer Rolle, die es im Modell nicht mehr gibt, hat keine Wirkung. Der Server meldet sie beim Start als Warnung im Log.
+- Die Namen `SystemOrgUnit`, `SystemUserRole` und `SystemRole` darf das Modell mit `ROLES` nicht selbst verwenden.
+- Mit fester Schemadatei (`SCHEMA`) muss diese `SystemOrgUnitSet`, `SystemUserRoleSet` und `SystemRoleSet` sowie die Spalte `org_unit_ID` in `SystemUserSet` enthalten.
+- Die 3270-Schnittstelle kennt keine Benutzer und prüft keine Rollen. Sie ist standardmäßig aus und lauscht nur lokal.
+- Im Designer gibt es keine Rollen. Er behält sie beim Sichern bei, zeigt sie aber nicht an. Wer den Designer erreicht, kann das ganze Modell ändern.
+
 ## 6. Erweiterungen (Code, keine Konfiguration)
 
 `fiori-server/src/extension.rs`: Ein Binary kann `Extension`s einreichen, um zusätzliche Routen, UI5-Pfade, Object-Page-Sections und Listenspalten zu ergänzen. Das ist Code, keine Konfigurationsdatei.
@@ -259,7 +299,7 @@ Mit `JSON_IMPORT=1` ergänzt der Server die Entität `JsonImport` samt App „Js
 - Bedienung: Satz markieren oder öffnen, „Import Json Data“ wählen, Datei auswählen. Nach dem Probelauf startet „Importieren“ den Import.
 - Aufruf ohne Oberfläche: `POST /import/<ID>?mode=check` (Probelauf) oder `mode=run`, die Datei als Body mit `Content-Type: application/json`, höchstens 20 MB. Die Antwort ist der Bericht als JSON.
 - Es läuft immer nur ein Import gleichzeitig, weitere warten.
-- **Rechte:** Rollen gibt es noch nicht. Jeder Benutzer mit Zugriff kann Importe ausführen und Skripte ändern. Deshalb ist die Funktion standardmäßig aus.
+- **Rechte:** Ohne `ROLES` kann jeder Benutzer mit Zugriff Importe ausführen und Skripte ändern. Deshalb ist die Funktion standardmäßig aus. Mit Rollen braucht der Benutzer zum Starten die Aktion `import` auf `JsonImport` und das Leserecht für alle Sätze der Zielentität; geschrieben wird nur, was er dort selbst anlegen oder ändern darf (Abschnitt 5a).
 - Mit fester Schemadatei (`SCHEMA`) muss diese `JsonImportSet` und `JsonImportTargetSet` enthalten.
 - Unter Windows gilt für JQ-Skripte nur das Zeitlimit von 30 Sekunden, keine Speichergrenze.
 
@@ -286,7 +326,9 @@ Jede Option kann als CLI-Flag oder über die angegebene Umgebungsvariable gesetz
 | `--schema` | `SCHEMA` | abgeleitet | Optionale feste Schemadatei (JSON) |
 | `--designer` | `DESIGNER` | aus | Designer-Modus: schreibt Änderungen in `ddic.json` |
 | `--auth-user-header` | `AUTH_USER_HEADER` | `X-Forwarded-User` | Benutzer-Header des Auth-Proxys |
-| `--auth-required` | `AUTH_REQUIRED` | aus | Ohne Benutzer-Header mit 401 antworten |
+| `--auth-required` | `AUTH_REQUIRED` | aus | Ohne Benutzer-Header mit 401 antworten; als Umgebungsvariable nur `true` oder `false`, nicht `1` |
+| `--roles` | `ROLES` | aus | Rollen und Rechte prüfen (Abschnitt 5a); braucht `ADMIN_USERS`; nicht im Designer |
+| `--admin-users` | `ADMIN_USERS` | – | Anmeldenamen der Administratoren, mehrere mit Komma getrennt; wirkt nur mit `ROLES` |
 | `--json-import` | `JSON_IMPORT` | aus | JSON-Import mit der Entität `JsonImport` (Abschnitt 7); nicht im Designer |
 | `--store-pg-url` | `STORE_PG_URL` | – (SQLite) | PostgreSQL-Verbindung |
 | `--term3270-port` | `TERM3270_PORT` | deaktiviert | Port der optionalen 3270-Statusschnittstelle |
@@ -408,6 +450,9 @@ Der Server stellt für die Wertehilfe eine schreibgeschützte Sicht bereit und v
 
 **Package**
 - `name`
+
+**Role** (`roles`, nur in der Hauptdatei)
+- `name`, `label`, `default`, `grants`; siehe `customizing-de.md`, Abschnitt 13. Kein eigenes Designer-Set; der Wert bleibt beim Speichern erhalten
 
 ## Anhang D: Umgebung der Container
 

@@ -51,7 +51,8 @@ pub async fn identity(
     Ok(data_store::datastore::CURRENT_PRINCIPAL
         .scope(
             principal,
-            crate::system_user::CURRENT_USER.scope(user, next.run(req)),
+            crate::system_user::CURRENT_USER
+                .scope(user, crate::access::request_scope(next.run(req))),
         )
         .await)
 }

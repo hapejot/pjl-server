@@ -30,9 +30,10 @@ use smalltalk_hooks::SmalltalkHooks;
 use spec::{EntityProxy, data_dictionary::DataDictionary};
 
 use crate::AppState;
-use crate::extension::Extension;
+use crate::extension::{Extension, RouteAccess};
 use crate::script_store::StoreAccess;
 use crate::smalltalk::{is_user_error, report_script_error, run_script};
+use crate::srv::{ODataError, rights::Rights};
 use crate::term3270::{ViewFactory, section_view};
 
 /// Name -> Basisadresse der Zieldienste.
@@ -301,6 +302,10 @@ impl Extension for ProxyExtension {
             .with_state((app, self.shared.clone()))
     }
 
+    fn route_access(&self) -> Vec<(&'static str, RouteAccess)> {
+        vec![("/proxy/{entity}/{name}/{*rest}", RouteAccess::Checked)]
+    }
+
     fn status(&self) -> Option<(String, Value)> {
         Some(("proxies".into(), self.shared.status()))
     }
@@ -446,6 +451,10 @@ async fn forward(
             );
         }
     }
+    if app.config.roles && !out.contains_key(header::CACHE_CONTROL) {
+        // Die Antwort gilt nur fuer Benutzer mit Leserecht.
+        out.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
+    }
     out.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -453,13 +462,20 @@ async fn forward(
     Ok((status, out, Body::from_stream(upstream.bytes_stream())).into_response())
 }
 
-/// Der aktive Satz, sonst der Entwurf.
+/// Der aktive Satz, sonst der Entwurf. Der Benutzer muss ihn lesen duerfen.
 async fn read_record(app: &AppState, target: &Target, id: &str) -> Result<Value, Failure> {
     let versions: &[bool] = if target.draft_enabled {
         &[true, false]
     } else {
         &[true]
     };
+    let denied = |error: ODataError| failure(error.status, error.message);
+    let rights = Rights::of(app).await.map_err(denied)?;
+    let ddic = app.ddic();
+    let entity = ddic
+        .active_entity(&target.entity)
+        .ok_or_else(|| failure(StatusCode::NOT_FOUND, "Unbekannte Entitaet"))?;
+    rights.enter(entity).map_err(denied)?;
     for active in versions {
         let key = EntityKey::new(KeyValue::parse(id), *active);
         match app
@@ -468,6 +484,7 @@ async fn read_record(app: &AppState, target: &Target, id: &str) -> Result<Value,
             .await
         {
             Ok(record) => {
+                rights.readable(entity, &record).await.map_err(denied)?;
                 return serde_json::to_value(record)
                     .map_err(|e| failure(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
             }

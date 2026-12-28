@@ -664,6 +664,9 @@ Anweisungen erlaubt, bei großen Datenmengen mehr, und 1000 verschachtelte Aufru
 3. Eingabe in der App ausführen und Ergebnis oder Fehlermeldung prüfen.
 4. Bei Bedarf das Log ansehen: `curl "http://<server>/status/logs?limit=50"`.
 
+Sind Rollen eingeschaltet (`config.md`, Abschnitt 5a), sind Status und Log nur für Administratoren
+erreichbar. Am einfachsten öffnet man die Adressen dann angemeldet im Browser.
+
 | Beobachtung | Wahrscheinliche Ursache |
 |---|---|
 | Änderung wirkt nicht | Syntaxfehler: Beim Nachladen bleibt die vorherige Version **aller** Smalltalk-Skripte aktiv. `errors` im Status prüfen. |

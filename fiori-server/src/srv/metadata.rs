@@ -9,7 +9,9 @@ use super::{
     Annotations, EntitySet, EntityType, ODataError, app_entity_names,
     capability_annotations_for_entity, code_list_annotations, search_restrictions, value_help,
 };
+use super::rights::Rights;
 use crate::AppState;
+use crate::access::Right;
 
 pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
     let (state, _session_guard) = match crate::sticky::request_state(&state).await {
@@ -17,6 +19,10 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
         Err(response) => return response,
     };
     let ddic = state.ddic();
+    let rights = match Rights::of(&state).await {
+        Ok(rights) => rights,
+        Err(error) => return error.into_response(),
+    };
     let projections = match value_help::projections(&ddic) {
         Ok(projections) => projections,
         Err(error) => return ODataError::internal(error).into_response(),
@@ -51,13 +57,23 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
         .map(|x| EntitySet::from_entity(&ddic, x))
         .collect();
     entity_set_lst.extend(projections.iter().map(|p| p.entity_set(&ddic)));
-    let app_entities = app_entity_names(&ddic);
+    // Ohne Leserecht gibt es keine Kachel und damit kein Ziel fuer einen Link.
+    let app_entities: Vec<String> = app_entity_names(&ddic)
+        .into_iter()
+        .filter(|name| {
+            ddic.active_entity(name)
+                .is_none_or(|entity| rights.offers(entity, Right::Read))
+        })
+        .collect();
     let mut annotation_lst: Vec<Annotations> = ddic
         .active_entities()
         .map(|x| {
+            let offered = x
+                .clone()
+                .with_actions_where(|action| rights.offers(x, Right::Action(&action.name)));
             Annotations::from_entity(
                 &ddic,
-                x,
+                &offered,
                 &crate::extension::hidden_fields(&state.extensions, x.name()),
                 &app_entities,
             )
@@ -97,7 +113,11 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
         ));
     }
     for x in ddic.active_entities() {
-        annotations.extend(capability_annotations_for_entity(&ddic, x));
+        annotations.extend(capability_annotations_for_entity(
+            &ddic,
+            x,
+            rights.offered_changes(x),
+        ));
         annotations.extend(search_restrictions(&x.setname(), x));
     }
     for x in ddic.active_entities() {
@@ -200,7 +220,8 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
                     avail.property
                 ));
         }
-        if let Some(header) = &a.header {
+        let offered = rights.offers(entity, Right::Action(&a.name));
+        if let Some(header) = a.header.as_ref().filter(|_| offered) {
             // Sichtbarkeit: ausgeblendet, solange die Bedingung nicht erfuellt ist
             // (`UI.Hidden` ist fuer Header-Buttons ausgewertet, `OperationAvailable` nicht).
             let hidden = match &a.available_if {

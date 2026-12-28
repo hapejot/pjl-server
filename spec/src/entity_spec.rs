@@ -1208,6 +1208,12 @@ impl EntitySpec {
         &self.actions
     }
 
+    /// Dieselbe Entitaet, nur mit den Aktionen, fuer die `keep` zutrifft.
+    pub fn with_actions_where(mut self, keep: impl Fn(&EntityAction) -> bool) -> Self {
+        self.actions.retain(keep);
+        self
+    }
+
     /// Weiterleitungen an andere Dienste.
     pub fn proxies(&self) -> &[EntityProxy] {
         &self.proxies

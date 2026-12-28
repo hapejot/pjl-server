@@ -5,10 +5,11 @@ use std::collections::{BTreeSet, HashMap};
 use data_store::StoreError;
 use odata::apply::Apply;
 use odata::path::PathSegment;
-use odata::query::{Expr, ODataQuery};
+use odata::query::ODataQuery;
 use serde_json::json;
-use spec::{EntitySpec, FieldSpec, data_dictionary::DataDictionary};
+use spec::EntitySpec;
 
+use super::rights::{Rights, visit_expression, visit_path};
 use super::{GetResult, ODataError, entity_spec_for_segment};
 use crate::AppState;
 
@@ -42,8 +43,26 @@ pub(super) async fn resolve(
     let set = spec.setname();
     ensure_unfiltered(state, &spec, &apply)?;
 
+    let rights = Rights::of(state).await?;
+    let fields = apply.grouping.aggregates.iter();
+    for path in apply
+        .grouping
+        .keys
+        .iter()
+        .map(Vec::as_slice)
+        .chain(fields.filter_map(|a| a.function.path()))
+    {
+        rights.check_path(&spec, path)?;
+    }
+    let query = rights.restrict(
+        &spec,
+        &ODataQuery {
+            filter: apply.filter,
+            ..query
+        },
+    )?;
     let query = ODataQuery {
-        filter: apply.filter,
+        filter: rights.filter_list(&spec, query.filter)?,
         orderby: query.orderby,
         top: query.top,
         skip: query.skip,
@@ -88,8 +107,11 @@ fn nested(path: &[String]) -> String {
 fn ensure_unfiltered(state: &AppState, spec: &EntitySpec, apply: &Apply) -> Result<(), ODataError> {
     let ddic = state.ddic();
     let mut reached = BTreeSet::new();
+    let mut reach = |_: &EntitySpec, _: &str, target: &EntitySpec| {
+        reached.insert(target.setname());
+    };
     if let Some(filter) = &apply.filter {
-        expression_sets(&ddic, spec, filter, None, &mut reached);
+        visit_expression(&ddic, spec, filter, None, &mut reach);
     }
     let fields = apply.grouping.aggregates.iter();
     for path in apply
@@ -99,7 +121,7 @@ fn ensure_unfiltered(state: &AppState, spec: &EntitySpec, apply: &Apply) -> Resu
         .map(Vec::as_slice)
         .chain(fields.filter_map(|a| a.function.path()))
     {
-        path_sets(&ddic, spec, path, &mut reached);
+        visit_path(&ddic, spec, path, &mut reach);
     }
     let own = spec.setname();
     let blocked = if state.store.read_hooks(&own).after {
@@ -115,71 +137,5 @@ fn ensure_unfiltered(state: &AppState, spec: &EntitySpec, apply: &Apply) -> Resu
             "$apply: '{set}' wird beim Lesen durch ein Skript veraendert, Kennzahlen sind deshalb nicht moeglich"
         ))),
         None => Ok(()),
-    }
-}
-
-/// Folgt den Navigationen am Anfang des Pfads und liefert die letzte erreichte Entitaet.
-fn path_sets<'a>(
-    ddic: &'a DataDictionary,
-    spec: &'a EntitySpec,
-    path: &[String],
-    reached: &mut BTreeSet<String>,
-) -> &'a EntitySpec {
-    let mut current = spec;
-    for name in path {
-        let Some(FieldSpec::Lookup { entity, .. }) = current.field_by_name(name) else {
-            break;
-        };
-        let Some(target) = ddic.active_entity(entity) else {
-            break;
-        };
-        reached.insert(target.setname());
-        current = target;
-    }
-    current
-}
-
-fn expression_sets(
-    ddic: &DataDictionary,
-    spec: &EntitySpec,
-    expr: &Expr,
-    variable: Option<(&str, &EntitySpec)>,
-    reached: &mut BTreeSet<String>,
-) {
-    match expr {
-        Expr::Path(path) => match (path.split_first(), variable) {
-            (Some((head, rest)), Some((name, element))) if head == name => {
-                path_sets(ddic, element, rest, reached);
-            }
-            _ => {
-                path_sets(ddic, spec, path, reached);
-            }
-        },
-        Expr::FunctionCall { args, .. } => {
-            for arg in args {
-                expression_sets(ddic, spec, arg, variable, reached);
-            }
-        }
-        Expr::UnaryNot(inner) => expression_sets(ddic, spec, inner, variable, reached),
-        Expr::BinaryOp { left, right, .. } => {
-            expression_sets(ddic, spec, left, variable, reached);
-            expression_sets(ddic, spec, right, variable, reached);
-        }
-        Expr::Lambda {
-            collection,
-            var,
-            predicate,
-            ..
-        } => {
-            let element = path_sets(ddic, spec, collection, reached);
-            expression_sets(ddic, spec, predicate, Some((var, element)), reached);
-        }
-        Expr::Identifier(_)
-        | Expr::String(_)
-        | Expr::Number(_)
-        | Expr::DateTime(_)
-        | Expr::Bool(_)
-        | Expr::Guid(_)
-        | Expr::Null => {}
     }
 }

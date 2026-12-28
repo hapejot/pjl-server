@@ -11,6 +11,7 @@ use crate::entity_spec::{
     ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, RowState,
     ValueListFilter,
 };
+use crate::role::Role;
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{
     AtomValueList, EntitySpec, FieldSpec, ListColumn, ListView, Relationship, app::App,
@@ -42,6 +43,9 @@ pub struct DataDictionary {
     /// Verwendungen der Komponenten in Entitaeten. Werden beim Laden expandiert.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     component_uses: Vec<crate::component::ComponentUse>,
+    /// Rollen, siehe [`crate::role`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roles: Vec<Role>,
     #[serde(skip)]
     active: HashMap<String, EntitySpec>,
     /// Atome mit Festwertliste, die `apply_value_list_lookups` in Lookups umgewandelt hat.
@@ -925,6 +929,7 @@ impl DataDictionary {
             value_lists: Vec::new(),
             components: Vec::new(),
             component_uses: Vec::new(),
+            roles: Vec::new(),
             active: HashMap::new(),
             converted_value_fields: Vec::new(),
         }
@@ -943,6 +948,7 @@ impl DataDictionary {
             value_lists: Vec::new(),
             components: Vec::new(),
             component_uses: Vec::new(),
+            roles: Vec::new(),
             active: HashMap::new(),
             converted_value_fields: Vec::new(),
         }
@@ -966,6 +972,19 @@ impl DataDictionary {
     /// Alle Verwendungen von Komponenten in Entitaeten (vor der Expansion).
     pub fn component_uses(&self) -> &[crate::component::ComponentUse] {
         &self.component_uses
+    }
+
+    /// Alle Rollen des Modells, ohne die eingebaute Rolle `admin`.
+    pub fn roles(&self) -> &[Role] {
+        &self.roles
+    }
+
+    /// Prueft die Rollen, siehe [`crate::role::validate`].
+    pub fn validate_roles(
+        &self,
+        has_action: impl Fn(&EntitySpec, &str) -> bool,
+    ) -> Result<(), String> {
+        crate::role::validate(self, has_action)
     }
 
     /// Erzeugt aus den Komponenten-Verwendungen Felder, Nebenwirkungen und ausgeblendete
@@ -1370,6 +1389,34 @@ impl DataDictionary {
             ji::JSON_IMPORT.into(),
             Some("Import Json Data".into()),
             Some("sap-icon://upload".into()),
+            Package::new(package),
+        ));
+        Ok(())
+    }
+
+    /// Ergaenzt das Dictionary um Organisation und Rollenzuordnung, siehe
+    /// [`crate::organization`]. Muss vor [`Self::inject_system_user`] laufen. Nur im Speicher.
+    pub fn inject_organization(&mut self) -> Result<(), String> {
+        use crate::organization as org;
+
+        for name in [org::ORG_UNIT, org::USER_ROLE, org::ROLE_LIST] {
+            if self.entities.iter().any(|e| e.name == name)
+                || self.value_lists.iter().any(|l| l.name == name)
+            {
+                return Err(format!("Der Name '{name}' ist fuer die Rollen reserviert"));
+            }
+        }
+        let package = crate::system_user::PACKAGE;
+        self.add_package(Package::new(package));
+        self.value_lists.push(org::role_list(&self.roles));
+        self.entities.extend(org::entities(package));
+        self.relationships.extend(org::relationships(package));
+        self.apps.push(App::new(
+            "systemorgunits".into(),
+            "Organization".into(),
+            org::ORG_UNIT.into(),
+            Some("Maintain Organizational Units".into()),
+            Some("sap-icon://org-chart".into()),
             Package::new(package),
         ));
         Ok(())

@@ -29,7 +29,10 @@ mod metadata;
 use metadata::metadata;
 
 mod annotations;
+pub(crate) mod rights;
 mod value_help;
+use crate::access::Right;
+use rights::{Rights, Rows};
 pub use annotations::{Annotation, Annotations, Collection, PropertyValue, Record};
 pub use annotations::{DEFAULT_FACET, GENERAL_FACET};
 #[cfg(test)]
@@ -490,7 +493,11 @@ fn format_field_value(f: &FieldSpec) -> String {
 }
 
 /// Serve an HTML page describing the current data dictionary.
-async fn info(State(state): State<AppState>) -> impl IntoResponse {
+async fn info(State(state): State<AppState>) -> Response {
+    // Auch hier, denn Teile eines `$batch` gehen nicht durch die Sperre der Routen.
+    if let Err(response) = crate::access::routes::ensure_admin(&state).await {
+        return response;
+    }
     let html = render_info_page(&state);
     info!("serving HTML data dictionary page");
     (
@@ -500,6 +507,7 @@ async fn info(State(state): State<AppState>) -> impl IntoResponse {
         ],
         Html(html),
     )
+        .into_response()
 }
 
 async fn log_request(req: axum::extract::Request, next: Next) -> Response {
@@ -539,7 +547,10 @@ pub fn router() -> Router<AppState> {
 }
 
 /// Das Data Dictionary aus dem Storage neu aufbauen.
-async fn reload(State(state): State<AppState>) -> impl IntoResponse {
+async fn reload(State(state): State<AppState>) -> Response {
+    if let Err(response) = crate::access::routes::ensure_admin(&state).await {
+        return response;
+    }
     let ddic = state.reload();
     info!("data dictionary reloaded");
     to_json_response(json!({
@@ -548,6 +559,7 @@ async fn reload(State(state): State<AppState>) -> impl IntoResponse {
         "relationships": ddic.relationships().count(),
         "apps": ddic.apps().count(),
     }))
+    .into_response()
 }
 
 fn parse_filter_option(raw: &str) -> Result<Expr, ODataError> {
@@ -741,10 +753,10 @@ fn entity_spec_for_segment(state: &AppState, s: &PathSegment) -> Result<EntitySp
 }
 
 #[derive(Debug)]
-struct ODataError {
-    status: StatusCode,
+pub(crate) struct ODataError {
+    pub(crate) status: StatusCode,
     code: &'static str,
-    message: String,
+    pub(crate) message: String,
 }
 
 impl ODataError {
@@ -1211,14 +1223,21 @@ async fn follow_segment(
         // Beide Draft-Navigationen sind nullable: fehlt das Ziel, ist die Antwort leer.
         "SiblingEntity" => {
             let key = EntityKey::new(record.id(), record.is_active_entity()).sibling();
-            match state.store.read_entity(&set, &key, query).await {
-                Ok(record) => Ok(Cursor::Entity {
+            let rights = Rights::of(state).await?;
+            let query = rights.restrict(&spec, query)?;
+            let record = match state.store.read_entity(&set, &key, &query).await {
+                Ok(record) => record,
+                Err(StoreError::NotFound { .. }) => return Ok(Cursor::Empty),
+                Err(e) => return Err(ODataError::from_store(e)),
+            };
+            match rights.readable(&spec, &record).await {
+                Ok(()) => Ok(Cursor::Entity {
                     spec,
                     set,
                     record: Box::new(record),
                 }),
-                Err(StoreError::NotFound { .. }) => Ok(Cursor::Empty),
-                Err(e) => Err(ODataError::from_store(e)),
+                Err(e) if e.status == StatusCode::NOT_FOUND => Ok(Cursor::Empty),
+                Err(e) => Err(e),
             }
         }
         "DraftAdministrativeData" => match record.draft_admin_data() {
@@ -1236,7 +1255,7 @@ async fn follow_segment(
                     if *collection {
                         follow_to_many(state, &spec, &field, target, &record, segment, query).await
                     } else {
-                        follow_to_one(state, name, target, &record, query).await
+                        follow_to_one(state, &spec, name, target, &record, query).await
                     }
                 }
                 _ => Ok(Cursor::Property {
@@ -1253,6 +1272,7 @@ async fn follow_segment(
 
 async fn follow_to_one(
     state: &AppState,
+    spec: &EntitySpec,
     name: &str,
     target: EntitySpec,
     parent: &DataRecord,
@@ -1262,16 +1282,23 @@ async fn follow_to_one(
     let Some(id) = parent.get(&foreign_key).filter(|v| !v.is_null()) else {
         return Ok(Cursor::Empty);
     };
+    let rights = Rights::of(state).await?;
+    let mut filter = Expr::equals_value(&id, "ID");
+    if !rights.same_tree(spec, name, &target) {
+        match rights.rows(&target) {
+            Rows::None => return Ok(Cursor::Empty),
+            Rows::All => {}
+            Rows::Where(condition) => filter = and_filter(Some(filter), condition),
+        }
+    }
+    let query = rights.restrict(&target, query)?;
     let set = target.setname();
     let lookup = ODataQuery {
         top: None,
         skip: None,
         count: false,
-        filter: Some(and_filter(
-            query.filter.clone(),
-            Expr::equals_value(&id, "ID"),
-        )),
-        ..apply_expand_search(&state.ddic(), &target, query)?
+        filter: Some(and_filter(query.filter.clone(), filter)),
+        ..apply_expand_search(&state.ddic(), &target, &query)?
     };
     let record = state
         .store
@@ -1316,7 +1343,23 @@ async fn follow_to_many(
     if segment.keys.is_empty() {
         let mut child_query = query.clone();
         child_query.filter = Some(and_filter(child_query.filter, parent_filter));
-        return read_collection(state, &set, &child_query).await;
+        let rights = Rights::of(state).await?;
+        if !rights.same_tree(spec, field.name(), &target) {
+            match rights.rows(&target) {
+                Rows::None => {
+                    return Ok(Cursor::Collection {
+                        spec: target,
+                        records: vec![],
+                        count: query.count.then_some(0),
+                    });
+                }
+                Rows::All => {}
+                Rows::Where(condition) => {
+                    child_query.filter = Some(and_filter(child_query.filter, condition));
+                }
+            }
+        }
+        return read_rows(state, &rights, target, &child_query).await;
     }
 
     let record = read_single(state, &set, &entity_key(&target, segment)?, query).await?;
@@ -1512,12 +1555,15 @@ async fn read_single(
         .active_entity_by_setname(set)
         .ok_or_else(|| ODataError::not_found(format!("Unknown entity set '{set}'")))?;
     validate_query(state, spec, query)?;
-    let query = &apply_expand_search(&ddic, spec, query)?;
+    let rights = Rights::of(state).await?;
+    rights.enter(spec)?;
+    let query = &apply_expand_search(&ddic, spec, &rights.restrict(spec, query)?)?;
     let mut record = state
         .store
         .read_entity(set, key, query)
         .await
         .map_err(ODataError::from_store)?;
+    rights.readable(spec, &record).await?;
     expand_designer_rows(state, spec, set, std::slice::from_mut(&mut record), query).await?;
     Ok(record)
 }
@@ -1644,7 +1690,23 @@ async fn read_collection(
         .active_entity_by_setname(set)
         .cloned()
         .ok_or_else(|| ODataError::not_found(format!("Unknown entity set '{set}'")))?;
+    let rights = Rights::of(state).await?;
+    let mut query = query.clone();
+    query.filter = rights.filter_list(&spec, query.filter)?;
+    read_rows(state, &rights, spec, &query).await
+}
+
+/// Liest eine Liste. Dass der Benutzer nur lesbare Saetze bekommt, stellt der Aufrufer ueber den
+/// Filter sicher; Pfade und `$expand` werden hier geprueft.
+async fn read_rows(
+    state: &AppState,
+    rights: &Rights,
+    spec: EntitySpec,
+    query: &ODataQuery,
+) -> Result<Cursor, ODataError> {
+    let set = &spec.setname();
     validate_query(state, &spec, query)?;
+    let query = &rights.restrict(&spec, query)?;
     let query = &apply_search(&state.ddic(), &spec, query)?;
     // Ein Aufruf: Hooks laufen einmal pro Request, Count beruecksichtigt Entfernungen.
     let (mut records, count) = state
@@ -1770,6 +1832,13 @@ async fn post_handler(
                 return e.into_response();
             }
             to_store_body(&spec, &mut body);
+            let allowed = async {
+                let rights = Rights::of(&state).await?;
+                rights.check_create(&spec, &body).await
+            };
+            if let Err(e) = allowed.await {
+                return e.into_response();
+            }
             match state.store.create_entity(&entity.name, &body).await {
                 Ok(r) => created_response(
                     entity_json(&state, &spec, json!(r)),
@@ -1799,6 +1868,14 @@ async fn post_handler(
                 {
                     return ODataError::bad_request("Diese Aktion erwartet keine Parameter")
                         .into_response();
+                }
+                let allowed = async {
+                    let rights = Rights::of(&state).await?;
+                    let right = Right::Action(action_name);
+                    rights.check(&spec, &key, right).await
+                };
+                if let Err(e) = allowed.await {
+                    return e.into_response();
                 }
                 return match a.handler.invoke(&state, &key).await {
                     Ok(Value::Null) => StatusCode::NO_CONTENT.into_response(),
@@ -1842,6 +1919,14 @@ async fn post_handler(
             {
                 return ODataError::bad_request("Diese Aktion erwartet keine Parameter")
                     .into_response();
+            }
+            let allowed = async {
+                let rights = Rights::of(&state).await?;
+                let right = Right::Action(action_name);
+                rights.check_record(&spec, &record, right).await
+            };
+            if let Err(error) = allowed.await {
+                return error.into_response();
             }
             match action.handler.invoke(&state, &record.key()).await {
                 Ok(Value::Null) => StatusCode::NO_CONTENT.into_response(),
@@ -1898,6 +1983,9 @@ async fn draft_action(
             "Draft actions are not supported for '{set}'"
         )));
     }
+    // Einen Entwurf ohne aktiven Satz zu aktivieren zaehlt als Anlegen.
+    let rights = Rights::of(state).await?;
+    rights.check(spec, key, Right::Update).await?;
     match action {
         "draftEdit" => {
             let r = state
@@ -2003,6 +2091,10 @@ async fn create_in_navigation(
     // Das Kind teilt den Draft-Zustand seines Parents.
     body["IsActiveEntity"] = json!(!target.draft_enabled() || record.is_active_entity());
     reject_read_only(target, &body, true)?;
+    let rights = Rights::of(state).await?;
+    let mut stored = body.clone();
+    to_store_body(target, &mut stored);
+    rights.check_create(target, &stored).await?;
     let created = state
         .store
         .create_entity(&target.setname(), &body)
@@ -2086,6 +2178,13 @@ async fn patch_handler(
     }
     let mut body = body;
     to_store_body(&spec, &mut body);
+    let allowed = async {
+        let rights = Rights::of(&state).await?;
+        rights.check_patch(&spec, &ekey, &body).await
+    };
+    if let Err(e) = allowed.await {
+        return e.into_response();
+    }
     match state.store.patch_entity(&key.name, &ekey, &body).await {
         Ok(_) => (StatusCode::NO_CONTENT, [odata_version()]).into_response(),
         Err(e) => ODataError::from_store(e).into_response(),
@@ -2111,17 +2210,32 @@ async fn delete_handler(path: Path<String>, state: State<AppState>) -> Response 
 }
 
 async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(), ODataError> {
+    let rights = Rights::of(state).await?;
+    if let [segment] = segments {
+        let spec = entity_spec_for_segment(state, segment)?;
+        if !segment.keys.is_empty() {
+            let key = entity_key(&spec, segment)?;
+            if rights.is_own_draft(&spec, &key).await {
+                return delete_record(state.store.as_ref(), &state.ddic(), &segment.name, &key)
+                    .await
+                    .map_err(ODataError::from_store);
+            }
+        }
+    }
     let resolved = resolve_path(state, &ODataQuery::default(), segments).await?;
     if let Some(suffix) = resolved.suffix {
         return Err(ODataError::bad_request(format!(
             "'{suffix}' cannot be deleted"
         )));
     }
-    let Cursor::Entity { set, record, .. } = resolved.cursor else {
+    let Cursor::Entity { spec, set, record } = resolved.cursor else {
         return Err(ODataError::bad_request(
             "DELETE requires a single entity addressed by key",
         ));
     };
+    rights
+        .check_record(&spec, &record, Right::Delete)
+        .await?;
     let ddic = state.ddic();
     // Nur die direkte Anfrage pruefen: mit der Elternentitaet verschwinden alle Zeilen.
     let own_rows = ddic

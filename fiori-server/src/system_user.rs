@@ -30,7 +30,7 @@ tokio::task_local! {
     pub static CURRENT_USER: Option<String>;
 }
 
-fn current_user() -> Option<String> {
+pub(crate) fn current_user() -> Option<String> {
     CURRENT_USER.try_with(|u| u.clone()).ok().flatten()
 }
 
@@ -74,12 +74,27 @@ async fn create_user(
     Ok(id)
 }
 
-/// Ermittelt den Akteur der Anfrage und prueft, ob er arbeiten darf.
+/// Ermittelt den Akteur der Anfrage und prueft, ob er arbeiten darf. Innerhalb einer Anfrage
+/// nur einmal.
 pub async fn resolve_actor(raw: &dyn DraftDataStore) -> Result<Uuid, HookError> {
+    crate::access::actor_once(find_actor(raw)).await
+}
+
+async fn find_actor(raw: &dyn DraftDataStore) -> Result<Uuid, HookError> {
     let Some(username) = current_user() else {
         return Ok(default_user_id());
     };
-    match find_user(raw, &username).await? {
+    // Ein offener Entwurf am Benutzer wirkt erst, wenn er gesichert ist.
+    let active = raw
+        .get_collection(SYSTEM_USER_SET, &crate::json_import::active_only())
+        .await?
+        .into_iter()
+        .find(|record| username_of(record).as_ref() == Some(&username));
+    let record = match active {
+        Some(record) => Some(record),
+        None => find_user(raw, &username).await?,
+    };
+    match record {
         Some(record) => {
             if record.get(su::ACTIVE) != Some(json!(true)) {
                 return Err(HookError::Store(StoreError::Forbidden(format!(

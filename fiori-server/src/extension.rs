@@ -18,12 +18,24 @@ use data_store::EntityKey;
 use serde_json::{Value, json};
 
 use crate::AppState;
+pub use crate::access::routes::RouteAccess;
+
+/// Angabe an einem Button aus [`Extension::list_actions`] oder
+/// [`Extension::object_page_content`]: Aktion der Entitaet, deren Recht er braucht. Ohne das
+/// Recht fehlt der Button. Ins Manifest gelangt die Angabe nicht.
+pub const REQUIRED_ACTION: &str = "requiredAction";
 
 pub trait Extension: Send + Sync {
     /// Zusaetzliche Routen. Bekommt den Server-Zustand (Store, Konfiguration),
     /// liefert einen fertigen Router ohne offenen State.
     fn routes(&self, _state: AppState) -> Router {
         Router::new()
+    }
+
+    /// Zugang zu den Routen aus [`Self::routes`], wenn Rollen eingeschaltet sind: Pfad wie bei
+    /// `Router::route` und wer ihn erreicht. Routen ohne Eintrag erreicht nur der Administrator.
+    fn route_access(&self) -> Vec<(&'static str, RouteAccess)> {
+        Vec::new()
     }
 
     /// UI5-Modulpfade als `(Namespace, URL)`, z. B. `("video.ext", "/ext/video")`.

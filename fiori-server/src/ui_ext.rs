@@ -25,7 +25,7 @@ use spec::data_dictionary::DataDictionary;
 use spec::{DisplayFormat, EntityUi, FacetSearchPlan, FieldSpec};
 
 use crate::AppState;
-use crate::extension::Extension;
+use crate::extension::{Extension, RouteAccess};
 use crate::repo_serve;
 
 const FORMAT_JS: &str = include_str!("ui_format.js");
@@ -435,6 +435,20 @@ impl Extension for UiExtension {
             );
         }
         router
+    }
+
+    fn route_access(&self) -> Vec<(&'static str, RouteAccess)> {
+        [
+            "/ext/fiori/Format.js",
+            "/ext/fiori/ComponentsController.controller.js",
+            "/ext/fiori/FacetSearch.js",
+            "/ext/fiori/FacetSearchConfig.js",
+            "/ext/fiori/FacetSearchController.controller.js",
+            "/ext/fiori/fragment/{file}",
+            "/ext/{app}/{*rest}",
+        ]
+        .map(|path| (path, RouteAccess::Open))
+        .into()
     }
 
     fn ui5_paths(&self) -> Vec<(String, String)> {

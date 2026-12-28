@@ -10,6 +10,7 @@ use spec::system_user::SYSTEM_USER_SET;
 use spec::value_list::CODE_FIELD;
 
 use super::match_fields::Transform;
+use crate::srv::rights::Rights;
 
 struct Target {
     has_draft: bool,
@@ -46,7 +47,8 @@ struct SetIndex {
 }
 
 /// Liest jedes Zielset hoechstens einmal.
-pub struct References<'a> {
+pub(crate) struct References<'a> {
+    rights: Option<&'a Rights>,
     store: &'a dyn DraftDataStore,
     ddic: &'a DataDictionary,
     schema: &'a Schema,
@@ -55,11 +57,13 @@ pub struct References<'a> {
 
 impl<'a> References<'a> {
     pub fn new(
+        rights: Option<&'a Rights>,
         store: &'a dyn DraftDataStore,
         ddic: &'a DataDictionary,
         schema: &'a Schema,
     ) -> Self {
         Self {
+            rights,
             store,
             ddic,
             schema,
@@ -68,7 +72,8 @@ impl<'a> References<'a> {
     }
 
     /// Schluessel des Zielsatzes. Ein genauer Treffer geht vor, sonst zaehlt der Vergleich mit
-    /// `transform`. Aeusserer Fehler: Store, innerer: Verweis nicht eindeutig.
+    /// `transform`. Aeusserer Fehler: Store, innerer: Verweis nicht eindeutig oder kein Leserecht
+    /// fuer alle Zielsaetze.
     pub async fn resolve(
         &mut self,
         set: &str,
@@ -87,6 +92,9 @@ impl<'a> References<'a> {
         };
         if text.is_empty() {
             return Ok(Ok(Value::Null));
+        }
+        if let Some(message) = super::unreadable(self.rights, self.ddic, set) {
+            return Ok(Err(message));
         }
         self.load(set).await?;
         let id = KeyValue::parse(&text);
@@ -144,6 +152,9 @@ impl<'a> References<'a> {
             for id in candidates {
                 let parents = self.sets[set].records[&id].parents.clone();
                 for (parent_set, parent) in parents {
+                    if super::unreadable(self.rights, self.ddic, &parent_set).is_some() {
+                        continue;
+                    }
                     if Box::pin(self.find(&parent_set, path, transform))
                         .await?
                         .contains(&parent)

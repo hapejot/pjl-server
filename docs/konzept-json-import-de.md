@@ -1,6 +1,6 @@
 # Konzept: JSON-Import über eine Systementität
 
-Status: abgestimmt, Umsetzung begonnen.
+Status: umgesetzt.
 
 ## Ziel
 
@@ -119,15 +119,17 @@ Jeder Import schreibt Benutzer, Bezeichnung und Anzahlen in das Server-Log, aber
 - **Probelauf ohne Skripte der Zielentität:** Was ein Hook ablehnt, zeigt sich erst beim echten Import.
 - **Definitionen sind Laufzeitdaten:** Sie liegen in der Datenbank, nicht in `ddic.json`, und werden nicht mit dem Modell ausgeliefert.
 
-## Nächster Schritt: Rollen
+## Rechte
 
-Der Server kennt noch keine Rollen. Ist der Import eingeschaltet, kann ihn jeder Benutzer mit Zugriff ausführen und auch die Skripte ändern. Bis es Rollen gibt, sollte er nur in Umgebungen aktiv sein, in denen alle Benutzer alle Daten ändern dürfen.
+Ohne Rollen kann jeder Benutzer mit Zugriff Importe ausführen und auch die Skripte ändern. Der Import sollte dann nur in Umgebungen aktiv sein, in denen alle Benutzer alle Daten ändern dürfen.
 
-Das Rollenkonzept folgt als eigenes Konzept. Für den Import muss es mindestens unterscheiden:
+Mit `ROLES=1` unterscheidet der Server:
 
-1. **Importe pflegen:** Datensätze und Skripte in `JsonImport` anlegen und ändern.
-2. **Importe ausführen:** vorhandene Definitionen starten.
-3. **Zielentität schreiben:** Der Import darf nicht mehr erlauben als der Benutzer in der Zielentität selbst darf.
+1. **Importe pflegen:** `create`, `update` und `delete` auf `JsonImport`.
+2. **Importe ausführen:** die Aktion `import` auf `JsonImport`, auch für den Probelauf.
+3. **Zielentität schreiben:** Der Import darf nicht mehr als der Benutzer selbst. Unzulässige Sätze meldet schon der Probelauf als fehlerhaft.
+
+Die vollständigen Regeln stehen in `konzept-rollen-de.md`, Abschnitt „JSON-Import“.
 
 ## Umsetzung
 

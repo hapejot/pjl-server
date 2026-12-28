@@ -14,31 +14,11 @@ use spec::data_dictionary::DataDictionary;
 use tracing::{debug, info};
 
 use crate::AppState;
+use crate::access::Right;
+use crate::srv::rights::Rights;
+use crate::srv::ODataError;
 use axum::{http::StatusCode, response::Response};
 
-pub struct AppError(anyhow::Error);
-
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        tracing::error!("Interner Fehler: {:?}", self.0);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Etwas ist schiefgelaufen: {}", self.0),
-        )
-            .into_response()
-    }
-}
-
-// Ermöglicht ?-Operator für JEDEN Fehlertyp, der Into<anyhow::Error> ist
-// (also praktisch jeden std::error::Error)
-impl<E> From<E> for AppError
-where
-    E: Into<anyhow::Error>,
-{
-    fn from(err: E) -> Self {
-        AppError(err.into())
-    }
-}
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/init.js", get(init))
@@ -56,8 +36,14 @@ async fn version() -> Json<Value> {
 
 /// Aktueller Benutzer aus dem Auth-Header (siehe `crate::auth`).
 async fn me(State(state): State<AppState>) -> Result<Json<Value>, (StatusCode, String)> {
-    crate::system_user::actor_info(state.store.as_ref())
-        .await
+    let info = async {
+        let mut info = crate::system_user::actor_info(state.store.as_ref()).await?;
+        if state.config.roles {
+            info["access"] = crate::access::current(&state).await?.info();
+        }
+        Ok(info)
+    };
+    info.await
         .map(Json)
         .map_err(|e| {
             let status = match &e {
@@ -110,11 +96,34 @@ fn split_detail(app: &str) -> (&str, bool) {
     }
 }
 
-async fn site(State(_state): State<AppState>) -> Json<Value> {
+/// Buttons der Erweiterungen, die der Benutzer ausloesen darf (siehe
+/// [`crate::extension::REQUIRED_ACTION`]).
+fn offered_buttons(buttons: &mut Value, rights: &Rights, entity: &EntitySpec) {
+    let Some(buttons) = buttons.as_object_mut() else {
+        return;
+    };
+    buttons.retain(|_, button| {
+        let action = button
+            .as_object_mut()
+            .and_then(|button| button.remove(crate::extension::REQUIRED_ACTION));
+        match action.as_ref().and_then(Value::as_str) {
+            Some(action) => rights.offers(entity, Right::Action(action)),
+            None => true,
+        }
+    });
+}
+
+async fn site(State(_state): State<AppState>) -> Result<Json<Value>, ODataError> {
     info!("site");
     let ddic = _state.ddic();
+    let rights = Rights::of(&_state).await?;
+    // Eine Kachel ohne Leserecht wuerde nur zu einer Fehlermeldung fuehren.
+    let visible: Vec<&App> = ddic
+        .apps()
+        .filter(|app| rights.offers(&app.main_entity(&ddic), Right::Read))
+        .collect();
     let mut apps: HashMap<String, Value> = HashMap::new();
-    for app in ddic.apps() {
+    for app in &visible {
         let app_json = json!({
             "sap.app":{
                 "crossNavigation":{
@@ -140,7 +149,7 @@ async fn site(State(_state): State<AppState>) -> Json<Value> {
     let mut viz: HashMap<String, Value> = HashMap::new();
     let mut viz_refs: HashMap<String, Value> = HashMap::new();
     let mut viz_order: Vec<String> = Vec::new();
-    for app in ddic.apps() {
+    for app in &visible {
         let viz_json = json!({
             "businessApp": app.name(),
             "target": {
@@ -178,7 +187,7 @@ async fn site(State(_state): State<AppState>) -> Json<Value> {
         viz_order.push(viz_name.clone());
     }
 
-    Json(json!({
+    Ok(Json(json!({
       "_version": "3.1.0",
       "applications": apps,
       "menus": {
@@ -247,7 +256,7 @@ async fn site(State(_state): State<AppState>) -> Json<Value> {
       "systemAliases": {},
       "visualizations": viz,
       "vizTypes": {}
-    }))
+    })))
 }
 async fn init() -> impl IntoResponse {
     info!("static init.js");
@@ -373,7 +382,10 @@ pub async fn i18n_handler(
 pub async fn app_manifest_handler(
     Path(app): Path<String>,
     State(_state): State<AppState>,
-) -> Result<Json<Value>, AppError> {
+) -> Result<Json<Value>, Response> {
+    let rights = Rights::of(&_state)
+        .await
+        .map_err(IntoResponse::into_response)?;
     debug!("manifest.json for {}", app);
 
     let ddic = _state.ddic();
@@ -422,7 +434,7 @@ pub async fn app_manifest_handler(
               "entitySet": main_set.clone(),
               "contextPath": format!("/{}", &main_set),
               "initialLoad": "Enabled",
-              "controlConfiguration": list_control_configuration_with_extensions(&_state, a.name(), &main_name),
+              "controlConfiguration": list_control_configuration_with_extensions(&_state, a.name(), &main_entity, &rights),
               "navigation": {
                 main_set.clone(): {
                   "detail": {
@@ -541,7 +553,12 @@ pub async fn app_manifest_handler(
     }
 
     // Erweiterungen (Custom Sections, ausgeblendete Facets) in die Object Page.
-    if let Some(content) = crate::extension::object_page_content(&_state.extensions, &main_name) {
+    if let Some(mut content) =
+        crate::extension::object_page_content(&_state.extensions, &main_name)
+    {
+        if let Some(buttons) = content.pointer_mut("/header/actions") {
+            offered_buttons(buttons, &rights, &main_entity);
+        }
         if let Some(settings) = targets
             .get_mut(&object_target)
             .and_then(|t| t.get_mut("options"))
@@ -692,8 +709,10 @@ pub(crate) fn list_views_settings(
 fn list_control_configuration_with_extensions(
     state: &AppState,
     app_id: &str,
-    entity: &str,
+    spec: &EntitySpec,
+    rights: &Rights,
 ) -> Value {
+    let entity = spec.name();
     let mut config = list_control_configuration(state, app_id);
     if let Some(Value::Object(widths)) = crate::srv::list_column_widths(&state.ddic(), entity) {
         let root = config
@@ -736,7 +755,8 @@ fn list_control_configuration_with_extensions(
             }
         }
     }
-    if let Some(actions) = crate::extension::list_actions(&state.extensions, entity) {
+    if let Some(mut actions) = crate::extension::list_actions(&state.extensions, entity) {
+        offered_buttons(&mut actions, rights, spec);
         config["@com.sap.vocabularies.UI.v1.LineItem"]["actions"] = actions;
     }
     config

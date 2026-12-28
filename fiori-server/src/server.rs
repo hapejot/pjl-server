@@ -55,6 +55,19 @@ pub async fn run_with(
         }
     }
 
+    if config.roles {
+        anyhow::ensure!(
+            !config.admin_users.is_empty(),
+            "ROLES braucht ADMIN_USERS, sonst kann niemand Rollen zuordnen"
+        );
+        if !config.auth_required {
+            tracing::warn!(
+                "ROLES ohne AUTH_REQUIRED: Anfragen ohne Benutzer-Header laufen als '{}'",
+                spec::system_user::DEFAULT_USERNAME
+            );
+        }
+    }
+
     let sources = crate::sources::resolve(&config).context("cannot resolve sources")?;
     let base = load_dictionary(&config, &sources)?;
 
@@ -83,6 +96,15 @@ pub async fn run_with(
             jq_sandbox::Sandbox::current_exe(jq_sandbox::Limits::default())
                 .context("cannot locate the server binary for JQ scripts")?,
         )));
+    }
+    if !config.designer {
+        base.validate_roles(|entity, action| {
+            crate::extension::find_action(&extensions, &entity.setname(), action).is_some()
+        })
+        .map_err(|e| anyhow::anyhow!("ungueltige Rolle: {e}"))?;
+    }
+    if config.roles {
+        extensions.push(Arc::new(crate::access::RolesExtension::new(&base)));
     }
     let mut designer_store = None;
     let (inner, sqlite) = if config.designer {
@@ -122,6 +144,9 @@ pub async fn run_with(
     if !config.designer {
         seed_value_lists(store.as_ref(), &base).await?;
         seed_entities(store.as_ref(), &base).await?;
+        if config.roles {
+            crate::access::warn_unknown_roles(store.as_ref(), &base).await?;
+        }
     }
     let mut state = AppState::new(store, config.clone(), base).with_extensions(extensions);
     if let Some(store) = designer_store {
@@ -435,6 +460,11 @@ fn load_dictionary(
         ddic.inject_json_import()
             .map_err(|e| anyhow::anyhow!("'{}': {e}", file.label))?;
     }
+    // Nach dem Import, damit die neuen Entitaeten dort keine moeglichen Ziele sind.
+    if config.roles {
+        ddic.inject_organization()
+            .map_err(|e| anyhow::anyhow!("'{}': {e}", file.label))?;
+    }
     // Benutzerverwaltung direkt nach dem Einlesen (nur im Speicher).
     ddic.inject_system_user();
     let mut ddic = match &sources.overlay {
@@ -571,7 +601,7 @@ pub(crate) fn wrap_store(
     Ok(Extender::chain(store, hooks.into_iter().rev()))
 }
 
-fn router(
+pub(crate) fn router(
     state: AppState,
     config: &ServerConfig,
     fiori: Arc<dyn file_repo::FileRepository>,
@@ -597,6 +627,13 @@ fn router(
         .with_state(state.clone());
     for ext in state.extensions.iter() {
         app = app.merge(ext.routes(state.clone()));
+    }
+    if config.roles {
+        // Vor dem Fallback: Statische Dateien darf jeder laden.
+        app = app.layer(axum::middleware::from_fn_with_state(
+            crate::access::routes::Gate::new(state),
+            crate::access::routes::check,
+        ));
     }
     app.fallback(crate::repo_serve::fallback(fiori))
         .layer(axum::middleware::from_fn_with_state(

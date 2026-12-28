@@ -9,7 +9,10 @@ use crate::entity_spec::{
     ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, ValueListFilter,
 };
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
-use crate::{AtomValueList, EntitySpec, FieldSpec, Relationship, app::App, package::Package};
+use crate::{
+    AtomValueList, EntitySpec, FieldSpec, ListColumn, ListView, Relationship, app::App,
+    package::Package,
+};
 use tracing::*;
 
 /// Suffix der Fremdschluessel-Spalte auf Ziele mit eigenem Primaerschluessel.
@@ -139,22 +142,48 @@ impl DataDictionary {
         // Ueberschrift der Spalte `name` in der Wertehilfe.
         member_ent.set_type_name(Some("Name".into()));
 
-        let entity_ent = EntitySpec::new("Entity", core.name(), "Entities")
+        let mut entity_ent = EntitySpec::new("Entity", core.name(), "Entities")
             .field(FieldSpec::atom("name", "Name", "Edm.String"))
             .field(FieldSpec::bool_field("draft_enabled", "Draft Enabled"))
             .field(FieldSpec::atom("plural", "Plural", "Edm.String"))
             .field(FieldSpec::atom("type_name", "Singular Label", "Edm.String"))
             .field(member_field("title_field", "Title Field", "text", "ID"))
             .field(FieldSpec::bool_field("audited", "Audited"));
+        for (facet, title) in [
+            ("_Fields", "Fields"),
+            ("_ListFields", "List"),
+            ("_ViewColumns", "Additional List Views"),
+        ] {
+            entity_ent.add_facet(FacetSpec::new(facet, None, Some(title.into()), vec![]));
+        }
 
+        for source in ["_Fields", "_Many"] {
+            entity_ent
+                .table_side_effects
+                .push((source.into(), "_ListFields".into()));
+        }
+
+        // Nach Aenderung des Felds die Tabelle `table` der Entitaet neu laden.
+        let reloading = |mut field: FieldSpec, table: &str| {
+            if let FieldSpec::Atom { side_effects, .. } = &mut field {
+                side_effects.push(format!("entity/{table}"));
+            }
+            field
+        };
         let mut target_set = FieldSpec::atom("entity_set", "Target Entity Set", "Edm.String");
         if let FieldSpec::Atom { side_effects, .. } = &mut target_set {
             side_effects.push("target_entity".into());
         }
         let field_ent = EntitySpec::new("Field", core.name(), "Fields")
-            .field(FieldSpec::atom("name", "Name", "Edm.String"))
+            .field(reloading(
+                FieldSpec::atom("name", "Name", "Edm.String"),
+                "_ListFields",
+            ))
             .field(FieldSpec::atom("role", "Role", "Edm.String"))
-            .field(FieldSpec::atom("label", "Label", "Edm.String"))
+            .field(reloading(
+                FieldSpec::atom("label", "Label", "Edm.String"),
+                "_ListFields",
+            ))
             .field(fixed_value_field("type", "Type", "EdmTypeSet"))
             .field(FieldSpec::atom("max_length", "MaxLength", "Edm.Int64"))
             .field(FieldSpec::atom("precision", "Precision", "Edm.Int64"))
@@ -308,26 +337,18 @@ impl DataDictionary {
                 "Edm.String",
             ));
 
-        let list_view_ent = EntitySpec::new("EntityListView", core.name(), "List Views")
-            .field(FieldSpec::atom("name", "Name", "Edm.String"))
-            .field(FieldSpec::atom("role", "Role", "Edm.String"))
-            .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
-            .without_audit();
-        let list_column_ent = EntitySpec::new("EntityListColumn", core.name(), "List Columns")
-            .field(member_field("field", "Field", "column", "owner_ID"))
-            .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
-            .field(FieldSpec::atom("width", "Width", "Edm.String"))
-            .field(fixed_value_field("priority", "Priority", "PrioritySet"))
-            .field(derived_id("owner_ID"))
-            .without_audit();
-        // Die Wertehilfe zeigt nur die Festwerte des gewaehlten Felds. Dessen Liste traegt der
-        // Designer-Store in `value_list` ein; nach Aenderung von `field` laedt FE sie nach.
-        // `field` waehlt aus den Feldern derselben Entitaet: ein Tippfehler liesse die Liste leer.
-        // Gefiltert wird ueber den Listennamen, denn der Dialog zeigt den Filterwert an.
-        let mut default_field = member_field("field", "Field", "filter", "entity_ID");
-        if let FieldSpec::Atom { side_effects, .. } = &mut default_field {
-            side_effects.push("value_list".into());
-        }
+        // Mit Standardbreiten passten die Spalten nicht nebeneinander.
+        let wide_view = |columns: &[(&str, &str)]| {
+            let columns = columns
+                .iter()
+                .map(|(field, width)| ListColumn::new(*field).with_width(*width))
+                .collect();
+            ListView::with_columns(ListView::DEFAULT, columns)
+        };
+        // Je Feld der Entitaet eine Zeile mit allem, was die Liste betrifft. Die Zeilen legt der
+        // Designer-Store an. Eine leere Position heisst: nicht angezeigt.
+        // Die Wertehilfe zeigt nur die Festwerte des Felds. Dessen Liste traegt der Store in
+        // `value_list` ein; gefiltert wird ueber den Namen, denn der Dialog zeigt ihn an.
         let mut default_values =
             AtomValueList::entity_ref("ValueSet", "value", Some("label")).dialog();
         if let AtomValueList::EntityRef { filters, .. } = &mut default_values {
@@ -336,24 +357,53 @@ impl DataDictionary {
                 target_property: "list_name".into(),
             });
         }
-        let mut filter_default_ent =
-            EntitySpec::new("EntityFilterDefault", core.name(), "Filter Defaults")
-                .field(default_field)
-                .field(
-                    FieldSpec::atom("value", "Value", "Edm.String").with_value_list(default_values),
-                )
-                .field(FieldSpec::atom("value_list", "Value List", "Edm.String").computed())
-                .without_audit();
-        filter_default_ent.add_facet(FacetSpec::new(
-            "General",
-            None,
-            None,
-            vec!["field".into(), "value".into()],
-        ));
-        let selection_field_ent =
-            EntitySpec::new("EntitySelectionField", core.name(), "Selection Fields")
-                .field(member_field("field", "Field", "selection", "entity_ID"))
-                .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
+        let mut list_field_ent = EntitySpec::new("EntityListField", core.name(), "List")
+            .field(FieldSpec::atom("field", "Field", "Edm.String").computed())
+            .field(FieldSpec::atom("label", "Label", "Edm.String").computed())
+            .field(reloading(
+                FieldSpec::atom("column_pos", "Column", "Edm.Int32"),
+                "_ListFields",
+            ))
+            .field(FieldSpec::atom("width", "Width", "Edm.String"))
+            .field(fixed_value_field("priority", "Priority", "PrioritySet"))
+            .field(reloading(
+                FieldSpec::atom("filter_pos", "Filter", "Edm.Int32"),
+                "_ListFields",
+            ))
+            .field(
+                FieldSpec::atom("filter_default", "Filter Default", "Edm.String")
+                    .with_value_list(default_values),
+            )
+            .field(FieldSpec::atom("value_list", "Value List", "Edm.String").computed())
+            .list_view(wide_view(&[
+                ("field", "11em"),
+                ("label", "11em"),
+                ("column_pos", "6em"),
+                ("width", "7em"),
+                ("priority", "8em"),
+                ("filter_pos", "6em"),
+                ("filter_default", "12em"),
+            ]))
+            .with_fixed_rows()
+            .without_audit();
+        list_field_ent.title_field = Some("field".into());
+        let view_column_ent =
+            EntitySpec::new("EntityViewColumn", core.name(), "Additional List Views")
+                .field(FieldSpec::atom("view", "View", "Edm.String"))
+                .field(member_field("field", "Field", "column", "entity_ID"))
+                .field(reloading(
+                    FieldSpec::atom("order", "Column", "Edm.Int32"),
+                    "_ViewColumns",
+                ))
+                .field(FieldSpec::atom("width", "Width", "Edm.String"))
+                .field(fixed_value_field("priority", "Priority", "PrioritySet"))
+                .list_view(wide_view(&[
+                    ("view", "11em"),
+                    ("field", "14em"),
+                    ("order", "6em"),
+                    ("width", "7em"),
+                    ("priority", "8em"),
+                ]))
                 .without_audit();
         let facet_ent = EntitySpec::new("EntityFacet", core.name(), "Facets")
             .field(open_member_field("facet", "Facet", "facet", "owner"))
@@ -504,31 +554,17 @@ impl DataDictionary {
                 "seed",
             ),
             (
-                "entity_list_views",
+                "entity_list_fields",
                 "Entity",
-                "_ListViews",
-                "EntityListView",
+                "_ListFields",
+                "EntityListField",
                 "entity",
             ),
             (
-                "list_view_columns",
-                "EntityListView",
-                "_Columns",
-                "EntityListColumn",
-                "list_view",
-            ),
-            (
-                "entity_filter_defaults",
+                "entity_view_columns",
                 "Entity",
-                "_FilterDefaults",
-                "EntityFilterDefault",
-                "entity",
-            ),
-            (
-                "entity_selection_fields",
-                "Entity",
-                "_SelectionFields",
-                "EntitySelectionField",
+                "_ViewColumns",
+                "EntityViewColumn",
                 "entity",
             ),
             (
@@ -712,10 +748,8 @@ impl DataDictionary {
                 value_list_ent,
                 component_ent,
                 component_use_ent,
-                list_view_ent,
-                hide(list_column_ent, &["owner_ID"]),
-                filter_default_ent,
-                selection_field_ent,
+                hide(list_field_ent, &["value_list"]),
+                view_column_ent,
                 hide(facet_ent, &["owner"]),
                 hide(facet_field_ent, &["owner_ID"]),
                 hidden_field_ent,

@@ -86,7 +86,7 @@ Der Designer ist kein eigenes Programm, sondern der Laufzeitserver mit `--design
 
 **Persistierte Sets**
 
-Der `DdicStore` persistiert die folgenden 27 Sets. Die Pfade bezeichnen die jeweilige Abbildung in `ddic.json`; `[]` steht für ein Array-Element.
+Der `DdicStore` persistiert die folgenden 25 Sets. Die Pfade bezeichnen die jeweilige Abbildung in `ddic.json`; `[]` steht für ein Array-Element.
 
 | Set | Bedeutung | Abbildung in `ddic.json` |
 |---|---|---|
@@ -97,9 +97,8 @@ Der `DdicStore` persistiert die folgenden 27 Sets. Die Pfade bezeichnen die jewe
 | `AppSet` | Launchpad-Kacheln | `apps[]` |
 | `ValueListSet`, `ValueSet` | Festwertlisten und ihre Werte | `value_lists[]`, `value_lists[].values[]` |
 | `ComponentSet`, `ComponentUseSet`, `ComponentUseRoleSet` | Komponentendefinitionen und ihre Verwendung/Rollen | `components[]`, `component_uses[]` |
-| `EntityListViewSet`, `EntityListColumnSet` | Listenansichten und Spalten | `entities[].list_views[]` |
-| `EntityFilterDefaultSet` | Standardwerte der Filterleiste | `entities[].filter_defaults` |
-| `EntitySelectionFieldSet` | Filterfelder | `entities[].selection_fields[]` |
+| `EntityListFieldSet` | Liste: je Feld Spaltenposition, Breite, Priorität, Filterposition und Vorbelegung | Ansicht `default` in `entities[].list_views[]`, `entities[].selection_fields[]`, `entities[].filter_defaults` |
+| `EntityViewColumnSet` | Spalten weiterer Listenansichten | übrige Ansichten in `entities[].list_views[]` |
 | `EntityFacetSet`, `EntityFacetFieldSet` | Facetten und ihre Felder | `entities[].facets[]` |
 | `EntityHiddenFieldSet`, `EntityHiddenFacetSet` | Ausgeblendete Felder und Facetten | `entities[].ui.hidden_fields[]`, `entities[].ui.hide_facets[]` |
 | `EntityUiSectionSet`, `EntityUiListColumnSet`, `EntityUiListTemplateSet` | Eigene Object-Page-Abschnitte, Listenspalten und Listentabs | `entities[].ui.sections[]`, `entities[].ui.list_columns[]`, `entities[].ui.list_templates[]` |
@@ -109,6 +108,17 @@ Der `DdicStore` persistiert die folgenden 27 Sets. Die Pfade bezeichnen die jewe
 | `EntitySeedSet`, `EntitySeedValueSet` | Seed-Datensätze und ihre Feldwerte | `entities[].seed[]` |
 
 Die festen Katalog-Sets (z. B. EDM-Typen, Prioritäten und Platzierungen) werden für die Designer-Oberfläche erzeugt und nicht in `ddic.json` gespeichert. Ebenso wird `EntityMemberSet` (auswählbare Felder je Entität und Verwendung) bei jedem Lesen aus dem aktuellen Entwurf abgeleitet.
+
+**Liste einer Entität**
+
+Der Abschnitt „List“ einer Entität enthält für jedes Feld genau eine Zeile, auch für Verknüpfungen, Komponenten- und Audit-Felder. Anlegen und Löschen gibt es dort nicht.
+
+- „Column“ und „Filter“ sind Positionen ab 1. Leer heißt: nicht angezeigt. Ist eine Position belegt, rücken die übrigen Zeilen nach hinten. Beim Sichern werden die Positionen lückenlos nummeriert.
+- Eine Vorbelegung („Filter Default“) ist auch ohne Filterposition zulässig, aber nur für eigene Felder. Felder mit Einheit (Measures) können kein Filter sein.
+- Wird ein Feld umbenannt, behält es seine Angaben. Wird es gelöscht, entfallen sie, auch in weiteren Ansichten.
+- Angaben zu Feldern, die der Designer nicht kennt, erscheinen mit der Beschriftung „(unbekanntes Feld)“ und bleiben erhalten, bis sie geleert werden.
+- „Additional List Views“ enthält die Spalten weiterer Ansichten. Eine Ansicht besteht, solange eine Spalte sie nennt. Filter gelten für alle Ansichten.
+- `role` einer Ansicht zeigt der Designer nicht an, der Wert bleibt in `ddic.json` erhalten.
 
 Für einen Multiline-Abschnitt, dessen besondere Darstellung erhalten bleiben soll, wird in `EntityFacetSet` eine Facette mit `facet` gleich dem Feldnamen, optionalem `title` und gewünschtem `order` angelegt. In `EntityFacetFieldSet` wird dafür kein Kinddatensatz angelegt; so bleibt es ein eigener Langtext-Abschnitt statt einer normalen Feldgruppe.
 

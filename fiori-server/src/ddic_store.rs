@@ -25,10 +25,11 @@ use uuid::Uuid;
 
 use crate::ddic_file;
 
+mod list_fields;
 mod members;
 
 /// Sets, die in `ddic.json` persistiert werden. Alle anderen Sets bleiben im Speicher.
-const PERSISTED: [&str; 27] = [
+const PERSISTED: [&str; 25] = [
     "PackageSet",
     "EntitySet",
     "FieldSet",
@@ -38,10 +39,8 @@ const PERSISTED: [&str; 27] = [
     "ValueSet",
     "ComponentSet",
     "ComponentUseSet",
-    "EntityListViewSet",
-    "EntityListColumnSet",
-    "EntityFilterDefaultSet",
-    "EntitySelectionFieldSet",
+    list_fields::FIELDS,
+    list_fields::VIEW_COLUMNS,
     "EntityFacetSet",
     "EntityFacetFieldSet",
     "EntityHiddenFieldSet",
@@ -149,7 +148,7 @@ impl DdicStore {
                     .into(),
             ));
         }
-        RelationSet::fill_navigation_names(&mut next.sets)?;
+        prepare_save(&mut next.sets)?;
         let json = build(&inner.base, &next.sets)?;
         let layout = save_dictionary(&self.path, inner.layout.as_ref(), &json)?;
         inner.sets = next.sets;
@@ -173,17 +172,9 @@ impl DdicStore {
         Ok(inner.sets.get(set).cloned().unwrap_or_default())
     }
 
-    /// Schreibt in ein Set. Persistierte Sets werden vorher validiert und
+    /// Aendert die Sets. Persistierte Sets werden vorher validiert und
     /// anschliessend atomar in die Datei geschrieben. Scheitert einer dieser
     /// Schritte, bleibt der Speicherstand unveraendert.
-    fn write<T>(
-        &self,
-        set: &str,
-        f: impl FnOnce(&mut Vec<DataRecord>) -> Result<T, StoreError>,
-    ) -> Result<T, StoreError> {
-        self.write_sets(set, |sets| f(sets.entry(set.to_string()).or_default()))
-    }
-
     fn write_sets<T>(
         &self,
         set: &str,
@@ -194,7 +185,7 @@ impl DdicStore {
         let out = f(&mut next)?;
         link_value_helps(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
-            RelationSet::fill_navigation_names(&mut next)?;
+            prepare_save(&mut next)?;
             let json = build(&inner.base, &next)?;
             inner.layout = save_dictionary(&self.path, inner.layout.as_ref(), &json)?;
             inner.base = json;
@@ -208,7 +199,15 @@ impl DdicStore {
 /// Berechnete Felder der Wertehilfen nach jeder Aenderung nachfuehren.
 fn link_value_helps(sets: &mut Sets) -> Result<(), StoreError> {
     members::link_value_lists(sets)?;
-    members::link_owners(sets)
+    members::link_owners(sets)?;
+    list_fields::sync(sets)
+}
+
+/// Vor dem Speichern: leere Navigationsnamen vergeben und Listenpositionen ordnen.
+fn prepare_save(sets: &mut Sets) -> Result<(), StoreError> {
+    RelationSet::fill_navigation_names(sets)?;
+    list_fields::sync(sets)?;
+    list_fields::arrange(sets)
 }
 
 fn save_dictionary(
@@ -347,75 +346,6 @@ fn project(base: &Value) -> Sets {
         );
         EntitySeedSet::project(&mut sets, e, &entity_id);
 
-        for (view_order, view) in items(e, "list_views").iter().enumerate() {
-            let Some(view_name) = text(view, "name") else {
-                continue;
-            };
-            let view_id = id_for("EntityListViewSet", &format!("{name}/{view_name}"));
-            push_record(
-                &mut sets,
-                "EntityListViewSet",
-                view_id.clone(),
-                json!({
-                    "name": view_name,
-                    "role": text(view, "role"),
-                    "order": view_order,
-                    "entity_ID": entity_id,
-                }),
-            );
-            for (order, column) in items(view, "columns").iter().enumerate() {
-                // Kurzform (Feldname als String) oder Objekt mit field/width/priority.
-                let (field, width, priority) = match column.as_str() {
-                    Some(field) => (Some(field), None, None),
-                    None => (
-                        text(column, "field"),
-                        text(column, "width"),
-                        text(column, "priority"),
-                    ),
-                };
-                let Some(field) = field else { continue };
-                push_record(
-                    &mut sets,
-                    "EntityListColumnSet",
-                    id_for(
-                        "EntityListColumnSet",
-                        &format!("{name}/{view_name}/{order}"),
-                    ),
-                    json!({
-                        "field": field,
-                        "order": order,
-                        "width": width,
-                        "priority": priority,
-                        "list_view_ID": view_id,
-                    }),
-                );
-            }
-        }
-        if let Some(defaults) = e.get("filter_defaults").and_then(Value::as_object) {
-            for (field, value) in defaults {
-                push_record(
-                    &mut sets,
-                    "EntityFilterDefaultSet",
-                    id_for("EntityFilterDefaultSet", &format!("{name}/{field}")),
-                    json!({
-                        "field": field,
-                        "value": value.as_str().map_or_else(|| value.to_string(), str::to_string),
-                        "entity_ID": entity_id,
-                    }),
-                );
-            }
-        }
-        for (order, field) in items(e, "selection_fields").iter().enumerate() {
-            let Some(field) = field.as_str() else {
-                continue;
-            };
-            push_record(
-                &mut sets,
-                "EntitySelectionFieldSet",
-                id_for("EntitySelectionFieldSet", &format!("{name}/{field}")),
-                json!({ "field": field, "order": order, "entity_ID": entity_id }),
-            );
-        }
         for (facet_order, facet) in items(e, "facets").iter().enumerate() {
             let Some(facet_name) = text(facet, "facet") else {
                 continue;
@@ -754,6 +684,7 @@ fn project(base: &Value) -> Sets {
             );
         }
     }
+    list_fields::project(base, &mut sets).expect("projection of list fields");
     sets
 }
 
@@ -943,22 +874,17 @@ impl EntitySet<'_> {
                 obj.insert("audited".into(), json!(false));
             }
         }
-        set_array(&mut obj, "list_views", self.list_views(&ent_id));
-        let filter_defaults = self.filter_defaults(&ent_id)?;
-        if filter_defaults.is_empty() {
+        let original = Value::Object(obj.clone());
+        let views = list_fields::build_views(self.0, &ent_id, &original)?;
+        set_array(&mut obj, "list_views", views);
+        let filters = list_fields::build_filters(self.0, &ent_id);
+        set_array(&mut obj, "selection_fields", filters);
+        let defaults = list_fields::build_defaults(self.0, &ent_id, &original)?;
+        if defaults.is_empty() {
             obj.remove("filter_defaults");
         } else {
-            obj.insert("filter_defaults".into(), Value::Object(filter_defaults));
+            obj.insert("filter_defaults".into(), Value::Object(defaults));
         }
-        let selection_fields = child_records(
-            self.0.records("EntitySelectionFieldSet"),
-            "entity_ID",
-            &ent_id,
-        )
-        .into_iter()
-        .filter_map(|field| text(field, "field").map(|field| json!(field)))
-        .collect();
-        set_array(&mut obj, "selection_fields", selection_fields);
         set_array(&mut obj, "facets", self.facets(&ent_id));
         let mut ui = self.ui(&ent_id);
         // Der Designer pflegt Facettensuchen nicht, sie bleiben erhalten.
@@ -979,77 +905,6 @@ impl EntitySet<'_> {
         obj.insert("fields".into(), Value::Array(fields));
         set_array(&mut obj, "seed", EntitySeedSet(self.0).build_for(&ent_id)?);
         Ok(Value::Object(obj))
-    }
-
-    fn list_views(&self, entity_id: &str) -> Vec<Value> {
-        child_records(self.0.records("EntityListViewSet"), "entity_ID", entity_id)
-            .into_iter()
-            .map(|view| {
-                let view_id = text(view, "ID").unwrap_or_default();
-                let columns: Vec<Value> = child_records(
-                    self.0.records("EntityListColumnSet"),
-                    "list_view_ID",
-                    view_id,
-                )
-                .into_iter()
-                .filter_map(|column| {
-                    let field = text(column, "field")?;
-                    let mut value = json!({
-                        "field": field,
-                        "width": text(column, "width"),
-                        "priority": text(column, "priority"),
-                    });
-                    if let Some(fields) = value.as_object_mut() {
-                        fields.retain(|_, value| !value.is_null());
-                    }
-                    Some(value)
-                })
-                .collect();
-                let mut value = json!({
-                    "name": text(view, "name"),
-                    "role": text(view, "role"),
-                    "columns": columns,
-                });
-                if let Some(fields) = value.as_object_mut() {
-                    fields.retain(|_, value| !value.is_null());
-                }
-                value
-            })
-            .collect()
-    }
-
-    fn filter_defaults(&self, entity_id: &str) -> Result<Map<String, Value>, StoreError> {
-        let mut filter_defaults = Map::new();
-        for filter in child_records(
-            self.0.records("EntityFilterDefaultSet"),
-            "entity_ID",
-            entity_id,
-        ) {
-            let Some(field) = text(filter, "field") else {
-                continue;
-            };
-            let value = text(filter, "value").unwrap_or_default();
-            let is_boolean = self
-                .0
-                .records("FieldSet")
-                .iter()
-                .find(|f| text(f, "entity_ID") == Some(entity_id) && text(f, "name") == Some(field))
-                .is_some_and(|f| text(f, "type") == Some("Edm.Boolean"));
-            let value = if is_boolean {
-                match value.trim().to_lowercase().parse::<bool>() {
-                    Ok(value) => json!(value),
-                    Err(_) => {
-                        return Err(StoreError::Conflict(format!(
-                            "Filterdefault '{field}' muss true oder false sein"
-                        )));
-                    }
-                }
-            } else {
-                json!(value)
-            };
-            filter_defaults.insert(field.into(), value);
-        }
-        Ok(filter_defaults)
     }
 
     fn facets(&self, entity_id: &str) -> Vec<Value> {
@@ -1970,16 +1825,14 @@ fn unique_key(set: &str, v: &Value) -> Option<String> {
     }
     let parent_key = match set {
         "ComponentUseSet"
-        | "EntityListViewSet"
-        | "EntityFilterDefaultSet"
-        | "EntitySelectionFieldSet"
+        | list_fields::FIELDS
+        | list_fields::VIEW_COLUMNS
         | "EntityFacetSet"
         | "EntityHiddenFieldSet"
         | "EntityHiddenFacetSet"
         | "EntityUiSectionSet"
         | "EntityUiListColumnSet"
         | "EntityUiListTemplateSet" => "entity_ID",
-        "EntityListColumnSet" => "list_view_ID",
         "EntityFacetFieldSet" => "facet_ID",
         "FieldSideEffectSet" | "ValueHelpFilterSet" => "field_ID",
         "AppModuleSet" | "AppControllerExtensionSet" => "app_ID",
@@ -1991,17 +1844,19 @@ fn unique_key(set: &str, v: &Value) -> Option<String> {
         let parent = text(v, parent_key)?;
         let child = match set {
             "ComponentUseSet" => text(v, "instance")?,
-            "EntityListViewSet" => text(v, "name")?,
-            "EntityFilterDefaultSet" | "EntitySelectionFieldSet" | "EntityHiddenFieldSet" => {
-                text(v, "field")?
+            list_fields::VIEW_COLUMNS => {
+                return Some(format!(
+                    "{parent}/{}:{}",
+                    text(v, "view")?,
+                    text(v, "field")?
+                ));
             }
+            list_fields::FIELDS | "EntityHiddenFieldSet" => text(v, "field")?,
             "EntityFacetSet" | "EntityHiddenFacetSet" => text(v, "facet")?,
             "EntityUiSectionSet" | "EntityUiListColumnSet" | "EntityUiListTemplateSet" => {
                 text(v, "key")?
             }
-            "EntityListColumnSet" | "EntityFacetFieldSet" | "EntitySeedValueSet" => {
-                text(v, "field")?
-            }
+            "EntityFacetFieldSet" | "EntitySeedValueSet" => text(v, "field")?,
             "FieldSideEffectSet" => text(v, "target")?,
             "ValueHelpFilterSet" => {
                 return Some(format!(
@@ -2034,13 +1889,12 @@ fn unique_key(set: &str, v: &Value) -> Option<String> {
 }
 
 fn cascade_children(sets: &mut Sets, set: &str, id: &str) {
-    const CASCADES: [(&str, &str, &str); 22] = [
+    const CASCADES: [(&str, &str, &str); 20] = [
         ("EntitySet", "FieldSet", "entity_ID"),
         ("EntitySet", "EntitySeedSet", "entity_ID"),
         ("EntitySeedSet", "EntitySeedValueSet", "seed_ID"),
-        ("EntitySet", "EntityListViewSet", "entity_ID"),
-        ("EntitySet", "EntityFilterDefaultSet", "entity_ID"),
-        ("EntitySet", "EntitySelectionFieldSet", "entity_ID"),
+        ("EntitySet", list_fields::FIELDS, "entity_ID"),
+        ("EntitySet", list_fields::VIEW_COLUMNS, "entity_ID"),
         ("EntitySet", "EntityFacetSet", "entity_ID"),
         ("EntitySet", "EntityHiddenFieldSet", "entity_ID"),
         ("EntitySet", "EntityHiddenFacetSet", "entity_ID"),
@@ -2050,7 +1904,6 @@ fn cascade_children(sets: &mut Sets, set: &str, id: &str) {
         ("EntitySet", "ComponentUseSet", "entity_ID"),
         ("EntitySet", "RelationSet", "one_ID"),
         ("EntitySet", "RelationSet", "many_ID"),
-        ("EntityListViewSet", "EntityListColumnSet", "list_view_ID"),
         ("EntityFacetSet", "EntityFacetFieldSet", "facet_ID"),
         ("FieldSet", "FieldSideEffectSet", "field_ID"),
         ("FieldSet", "ValueHelpFilterSet", "field_ID"),
@@ -2142,6 +1995,11 @@ impl DataStore for DdicStore {
 
     async fn create_entity(&self, set: &str, data: &Value) -> Result<DataRecord, StoreError> {
         info!("designer create entity: {}", set);
+        if set == list_fields::FIELDS {
+            return Err(StoreError::Conflict(
+                "Die Zeilen der Liste ergeben sich aus den Feldern der Entitaet".into(),
+            ));
+        }
         let mut v = data.clone();
         let obj = v
             .as_object_mut()
@@ -2190,6 +2048,9 @@ impl DataStore for DdicStore {
             if set == "EntitySet" {
                 EntitySet::on_create(sets, &new)?;
             }
+            if let Some(changed) = new_value.as_object() {
+                list_fields::after_write(sets, set, &new.id().to_string(), changed)?;
+            }
             Ok(new)
         })
     }
@@ -2200,7 +2061,8 @@ impl DataStore for DdicStore {
         key: &EntityKey,
         patch: &Value,
     ) -> Result<Value, StoreError> {
-        self.write(set, |list| {
+        self.write_sets(set, |sets| {
+            let list = sets.entry(set.to_string()).or_default();
             let idx = list
                 .iter()
                 .position(|r| r.id() == key.id)
@@ -2227,7 +2089,11 @@ impl DataStore for DdicStore {
             }
             let updated = DataRecord::from_json(&merged)?;
             list[idx] = updated.clone();
-            Ok(value_of(&updated))
+            if let Some(changed) = patch.as_object() {
+                list_fields::after_write(sets, set, &key.id.to_string(), changed)?;
+            }
+            let stored = sets[set].iter().find(|r| r.id() == key.id);
+            Ok(value_of(stored.unwrap_or(&updated)))
         })
     }
 
@@ -2259,7 +2125,7 @@ impl DataStore for DdicStore {
         }
         link_value_helps(&mut next)?;
         if !self.transient && PERSISTED.contains(&set) {
-            RelationSet::fill_navigation_names(&mut next)?;
+            prepare_save(&mut next)?;
             let json = build(&inner.base, &next)?;
             inner.layout = save_dictionary(&self.path, inner.layout.as_ref(), &json)?;
             inner.base = json;
@@ -2688,7 +2554,7 @@ mod tests {
                 ][..],
             ),
             (
-                "EntityListColumn/priority",
+                "EntityListField/priority",
                 "PrioritySet",
                 &["high", "medium", "low"][..],
             ),
@@ -2780,20 +2646,11 @@ mod tests {
             .unwrap();
         let baseline = store.snapshot();
         let working = store.fork();
-        let view = working
-            .create_entity(
-                "EntityListViewSet",
-                &json!({
-                    "entity_ID": entity.id().to_string(), "name": "default"
-                }),
-            )
-            .await
-            .unwrap();
         working
             .create_entity(
-                "EntityListColumnSet",
+                "EntityViewColumnSet",
                 &json!({
-                    "list_view_ID": view.id().to_string(), "field": "name"
+                    "entity_ID": entity.id().to_string(), "view": "short", "field": "name"
                 }),
             )
             .await
@@ -2811,10 +2668,11 @@ mod tests {
                 Value::Null,
             ),
             (
-                "EntityListColumnSet",
+                "EntityViewColumnSet",
                 "priority",
                 json!({
-                    "list_view_ID": view.id().to_string(), "field": "Formatted", "priority": "high"
+                    "entity_ID": entity.id().to_string(), "view": "short", "field": "Formatted",
+                    "priority": "high"
                 }),
                 "/entities/0/list_views/0/columns/1/priority",
                 Value::Null,
@@ -3068,64 +2926,6 @@ mod tests {
                 .count("FieldSet", &ODataQuery::new())
                 .await,
             0
-        );
-    }
-
-    #[tokio::test]
-    async fn filter_default_follows_type_and_value_list_of_its_field() {
-        const LIST: &str = "debaebd2-8b12-405d-a582-5565c83f0061";
-        let directory = TempDir::new().unwrap();
-        let path = directory.path().join("ddic.json");
-        let base = json!({
-            "packages": [{"name": "test"}],
-            "entities": [{"name": "Order", "package": "test", "type_name_plural": "Orders",
-                "fields": [
-                    {"Atom": {"name": "active", "label": "A", "edm_type": "Edm.Boolean"}},
-                    {"Atom": {"name": "status", "label": "S", "edm_type": "Edm.String",
-                        "value_list": {"FieldValueList": {"list_id": LIST, "prefer_dialog": false}}}}],
-                "filter_defaults": {"active": true}}],
-            "relationships": [], "apps": [],
-            "value_lists": [{"id": LIST, "name": "Status", "values": [{"code": "open", "label": "Offen", "sort": 0}]}]
-        });
-        std::fs::write(&path, base.to_string()).unwrap();
-        let store = DdicStore::open(&path).unwrap();
-        let defaults = store
-            .get_collection("EntityFilterDefaultSet", &ODataQuery::new())
-            .await
-            .unwrap();
-        assert_eq!(defaults[0].get("value"), Some(json!("true")));
-        assert_eq!(
-            defaults[0].get("value_list"),
-            Some(json!(members::NO_VALUE_LIST))
-        );
-
-        let entity = defaults[0].get("entity_ID").unwrap();
-        let create = |value: &str| json!({"entity_ID": entity, "field": "status", "value": value});
-        let error = store
-            .create_entity("EntityFilterDefaultSet", &create("Offen"))
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("erlaubt: open"), "{error}");
-        store
-            .create_entity("EntityFilterDefaultSet", &create("open"))
-            .await
-            .unwrap();
-        let defaults = store
-            .get_collection("EntityFilterDefaultSet", &ODataQuery::new())
-            .await
-            .unwrap();
-        // Der Filter der Wertehilfe ist lesbar und trifft die Werte dieser Liste.
-        assert_eq!(defaults[1].get("value_list"), Some(json!("Status")));
-        let values = store
-            .get_collection("ValueSet", &ODataQuery::new())
-            .await
-            .unwrap();
-        assert_eq!(values[0].get("list_name"), Some(json!("Status")));
-        let disk: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(
-            disk["entities"][0]["filter_defaults"],
-            json!({"active": true, "status": "open"})
         );
     }
 

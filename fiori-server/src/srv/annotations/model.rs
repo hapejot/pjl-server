@@ -117,6 +117,11 @@ impl Collection {
         }
     }
 
+    /// Kein Pfad eingetragen?
+    pub fn is_empty(&self) -> bool {
+        self.property_paths.is_empty() && self.navigation_property_paths.is_empty()
+    }
+
     pub fn add_annotation_path(mut self, path: impl Into<String>) -> Self {
         self.annotation_paths.push(path.into());
         self

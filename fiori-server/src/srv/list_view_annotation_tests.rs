@@ -527,21 +527,16 @@ fn designer_relation_page_starts_with_both_entities_and_shows_every_field() {
 }
 
 #[test]
-fn designer_filter_default_offers_fields_of_its_entity_and_values_of_their_list() {
+fn designer_filter_default_offers_values_of_the_fields_list() {
     let mut ddic = DataDictionary::new();
     ddic.activate();
-    let entity = ddic.active_entity("EntityFilterDefault").unwrap();
+    let entity = ddic.active_entity("EntityListField").unwrap();
     let value_help = |field: &str| {
         let annotations =
             Annotations::from_field(&ddic, entity.name(), entity.field_by_name(field).unwrap());
         serde_json::to_string(&annotations).unwrap()
     };
-    let field = value_help("field");
-    assert!(field.contains("EntityMemberSet"), "{field}");
-    assert!(field.contains("entity_ID"), "{field}");
-    // Nur mit `InOut` prueft UI5 einen getippten Feldnamen gegen `name` statt gegen `ID`.
-    assert!(field.contains("ValueListParameterInOut"), "{field}");
-    let value = value_help("value");
+    let value = value_help("filter_default");
     assert!(value.contains("ValueSet"), "{value}");
     assert!(value.contains("\"value_list\""), "{value}");
     assert!(value.contains("list_name"), "{value}");
@@ -597,5 +592,5 @@ fn designer_member_value_helps_use_existing_properties() {
             }
         }
     }
-    assert_eq!(count, 15);
+    assert_eq!(count, 13);
 }

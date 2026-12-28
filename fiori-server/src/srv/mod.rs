@@ -279,6 +279,9 @@ pub struct NavigationProperty {
     #[serde(rename = "@Type")]
     pub type_: String,
 
+    #[serde(rename = "@Partner", skip_serializing_if = "Option::is_none")]
+    pub partner: Option<String>,
+
     #[serde(rename = "@ContainsTarget", skip_serializing_if = "Option::is_none")]
     pub contains_target: Option<bool>,
 

@@ -5,9 +5,7 @@
 //! | `usage` | Inhalt |
 //! |---|---|
 //! | `text` | eigene Textfelder ohne Festwertliste (Titelfeld, Einheitenfeld) |
-//! | `filter` | eigene Felder (Filtervorbelegung) |
-//! | `column` | Felder und einwertige Verknuepfungen (Listenspalten) |
-//! | `selection` | wie `column`, ohne Measures, mit Audit-Feldern (Filterleiste) |
+//! | `column` | Felder und einwertige Verknuepfungen (Spalten weiterer Ansichten) |
 //! | `field` | wie `column`, mit Audit-Feldern (Abschnitte, ausgeblendete Felder) |
 //! | `facet` | Listen-Navigationen, Langtexte, `General` und `Default` |
 //! | `property` | OData-Properties, bei Verknuepfungen also der Fremdschluessel |
@@ -26,12 +24,12 @@ use super::{Sets, id_for, original, text, value_of};
 
 pub(super) const SET: &str = "EntityMemberSet";
 
-fn values(sets: &Sets, set: &str) -> Vec<Value> {
+pub(super) fn values(sets: &Sets, set: &str) -> Vec<Value> {
     sets.get(set).into_iter().flatten().map(value_of).collect()
 }
 
 /// Property `key` je Satz-ID.
-fn by_id(records: &[Value], key: &str) -> HashMap<String, String> {
+pub(super) fn by_id(records: &[Value], key: &str) -> HashMap<String, String> {
     records
         .iter()
         .filter_map(|r| Some((text(r, "ID")?.to_string(), text(r, key)?.to_string())))
@@ -103,10 +101,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
             continue;
         };
         let label = text(&field, "label").unwrap_or(name);
-        let mut usages = vec!["filter", "column", "field"];
-        if text(&field, "kind") != Some("Measure") {
-            usages.push("selection");
-        }
+        let mut usages = vec!["column", "field"];
         // Ein Feld mit Festwertliste wird zur Laufzeit eine Verknuepfung.
         let list = text(&field, "value_list_ID");
         if list.is_none() {
@@ -137,7 +132,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         let label = text(&role, "label")
             .or_else(|| text(&role, "role"))
             .unwrap_or(name);
-        let usages = ["filter", "column", "field", "selection", "property"];
+        let usages = ["column", "field", "property"];
         members.add(entity, &usages, name, label)?;
     }
 
@@ -152,7 +147,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         }
         if let Some(name) = text(&relation, "target_field") {
             let label = text(&relation, "many_label").unwrap_or(name);
-            members.add(many, &["column", "field", "selection"], name, label)?;
+            members.add(many, &["column", "field"], name, label)?;
             members.add(many, &["property"], &foreign_key(name, own_key(one)), label)?;
         }
     }
@@ -168,7 +163,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         }
         if entity.get("audited").and_then(Value::as_bool) != Some(false) {
             for field in spec::system_user::audit_fields() {
-                members.add(id, &["field", "selection"], field.name(), field.label())?;
+                members.add(id, &["field"], field.name(), field.label())?;
             }
         }
     }
@@ -199,13 +194,15 @@ pub(super) fn link_owners(sets: &mut Sets) -> Result<(), StoreError> {
         link(sets, set, "owner", "entity_ID", &entity_names, NO_ENTITY)?;
     }
     let nil = Uuid::nil().to_string();
-    for (set, parent_set, key) in [
-        ("EntityListColumnSet", "EntityListViewSet", "list_view_ID"),
-        ("EntityFacetFieldSet", "EntityFacetSet", "facet_ID"),
-    ] {
-        let owners = by_id(&values(sets, parent_set), "entity_ID");
-        link(sets, set, "owner_ID", key, &owners, &nil)?;
-    }
+    let owners = by_id(&values(sets, "EntityFacetSet"), "entity_ID");
+    link(
+        sets,
+        "EntityFacetFieldSet",
+        "owner_ID",
+        "facet_ID",
+        &owners,
+        &nil,
+    )?;
     for (set, parent_set, key) in [
         ("EntitySeedValueSet", "EntitySeedSet", "seed_ID"),
         ("FieldSideEffectSet", "FieldSet", "field_ID"),
@@ -220,8 +217,7 @@ pub(super) fn link_owners(sets: &mut Sets) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Traegt an Festwerten den Namen ihrer Liste ein (`list_name`) und je Filtervorbelegung die
-/// Liste ihres Felds (`value_list`); danach filtert die Wertehilfe.
+/// Traegt an Festwerten den Namen ihrer Liste ein (`list_name`); danach filtert die Wertehilfe.
 pub(super) fn link_value_lists(sets: &mut Sets) -> Result<(), StoreError> {
     let list_names = by_id(&values(sets, "ValueListSet"), "name");
     link(
@@ -230,31 +226,6 @@ pub(super) fn link_value_lists(sets: &mut Sets) -> Result<(), StoreError> {
         "list_name",
         "list_ID",
         &list_names,
-        NO_VALUE_LIST,
-    )?;
-    let lists: HashMap<(String, String), String> = values(sets, "FieldSet")
-        .iter()
-        .filter_map(|field| {
-            Some((
-                (
-                    text(field, "entity_ID")?.to_string(),
-                    text(field, "name")?.to_string(),
-                ),
-                list_names.get(text(field, "value_list_ID")?)?.clone(),
-            ))
-        })
-        .collect();
-    set_property(
-        sets,
-        "EntityFilterDefaultSet",
-        "value_list",
-        |default| {
-            let key = (
-                text(default, "entity_ID")?.to_string(),
-                text(default, "field")?.to_string(),
-            );
-            Some(lists.get(&key)?.as_str())
-        },
         NO_VALUE_LIST,
     )
 }
@@ -268,20 +239,11 @@ fn link(
     names: &HashMap<String, String>,
     fallback: &str,
 ) -> Result<(), StoreError> {
-    let find = |record: &Value| names.get(text(record, key)?).map(String::as_str);
-    set_property(sets, set, property, find, fallback)
-}
-
-fn set_property<'a>(
-    sets: &mut Sets,
-    set: &str,
-    property: &str,
-    find: impl Fn(&Value) -> Option<&'a str>,
-    fallback: &'a str,
-) -> Result<(), StoreError> {
     for record in sets.get_mut(set).into_iter().flatten() {
         let mut value = value_of(record);
-        let new = find(&value).unwrap_or(fallback);
+        let new = text(&value, key)
+            .and_then(|key| names.get(key))
+            .map_or(fallback, String::as_str);
         if text(&value, property) != Some(new) {
             value[property] = json!(new);
             *record = DataRecord::from_json(&value)?;

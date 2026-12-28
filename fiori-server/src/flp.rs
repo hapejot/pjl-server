@@ -449,6 +449,7 @@ pub async fn app_manifest_handler(
     }
 
     let mut object_navigation: serde_json::Map<String, Value> = serde_json::Map::new();
+    let mut object_controls: serde_json::Map<String, Value> = serde_json::Map::new();
 
     // Child pages follow the main ObjectPage: begin/mid for detail entry,
     // mid/end when a ListReport occupies the begin column.
@@ -494,6 +495,17 @@ pub async fn app_manifest_handler(
             main_name, nav, child_object_target, child_entity
         );
 
+        // Spaltenbreiten der Tabellen auf der Object Page, bisher nur im Designer.
+        if _state.sticky.is_some() {
+            if let Some(Value::Object(tables)) =
+                crate::srv::list_column_widths(&ddic, &child_entity)
+            {
+                for (line_item, columns) in tables {
+                    object_controls.insert(format!("{nav}/{line_item}"), columns);
+                }
+            }
+        }
+
         object_navigation.insert(
             nav,
             json!({
@@ -525,6 +537,11 @@ pub async fn app_manifest_handler(
             },
         }),
     );
+
+    if !object_controls.is_empty() {
+        targets[&object_target]["options"]["settings"]["controlConfiguration"] =
+            Value::Object(object_controls);
+    }
 
     // Erweiterungen (Custom Sections, ausgeblendete Facets) in die Object Page.
     if let Some(content) = crate::extension::object_page_content(&_state.extensions, &main_name) {

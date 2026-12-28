@@ -1785,6 +1785,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
     let out = Value::Object(out);
     let mut dictionary = serde_json::from_value::<DataDictionary>(out.clone())
         .map_err(|e| StoreError::Conflict(format!("ungueltiges Dictionary: {e}")))?;
+    // Wie beim Laden zur Laufzeit: Audit-Felder und Benutzer gehoeren dazu, stehen aber nicht
+    // in der Datei. Geschrieben wird `out`, nicht `dictionary`.
+    dictionary.inject_system_user();
     dictionary
         .validate_relationships()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Beziehung: {e}")))?;

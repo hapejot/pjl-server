@@ -7,12 +7,21 @@
 use std::collections::HashMap;
 
 use serde_json::Value;
+use spec::system_user::{self, SYSTEM_USER};
 
 use super::members::{NO_VALUE_LIST, by_id, values};
 use super::{Sets, text};
 
 /// Kennzeichen eines Abschnitts in `path_ids`, zu dem es keinen Modellsatz gibt.
 const LITERAL: char = '=';
+
+/// Felder des Benutzers, auf die Pfade hinter `Owner`, `CreatedBy` und `ChangedBy` zeigen
+/// koennen. Die Laufzeit ergaenzt sie, im Modell stehen sie meist nicht.
+const USER_FIELDS: [(&str, &str); 3] = [
+    (system_user::USERNAME, "Name"),
+    (system_user::NAME, "Full Name"),
+    (system_user::EMAIL, "E-Mail"),
+];
 
 /// Ein Feld oder eine Navigation einer Entitaet.
 pub(super) struct Member {
@@ -64,11 +73,13 @@ impl Model {
             }
             by_origin.insert(member.origin.clone(), i);
         }
+        let mut entity_names = by_id(&values(sets, "EntitySet"), "name");
+        entity_names.insert(SYSTEM_USER.into(), SYSTEM_USER.into());
         Self {
             members,
             by_name,
             by_origin,
-            entity_names: by_id(&values(sets, "EntitySet"), "name"),
+            entity_names,
         }
     }
 
@@ -275,6 +286,18 @@ fn members(sets: &Sets) -> Vec<Member> {
         add(entity, format!("role:{id}"), name, label);
     }
     let mut targets = Vec::new();
+    let entities = values(sets, "EntitySet");
+    // Ein Modell kann den Benutzer um eigene Felder erweitern.
+    let user = entities
+        .iter()
+        .find(|entity| text(entity, "name") == Some(SYSTEM_USER))
+        .and_then(|entity| text(entity, "ID"))
+        .unwrap_or(SYSTEM_USER);
+    let user_fields: Vec<String> = values(sets, "FieldSet")
+        .iter()
+        .filter(|field| text(field, "entity_ID") == Some(user))
+        .filter_map(|field| text(field, "name").map(String::from))
+        .collect();
     for relation in &relations {
         let (Some(many), Some(id)) = (text(relation, "many_ID"), text(relation, "ID")) else {
             continue;
@@ -284,16 +307,24 @@ fn members(sets: &Sets) -> Vec<Member> {
         let i = add(many, format!("relation:{id}"), name, label);
         targets.push((i, text(relation, "one_ID"), false));
     }
-    for entity in values(sets, "EntitySet") {
+    for entity in &entities {
         if entity.get("audited").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let Some(id) = text(&entity, "ID") else {
+        let Some(id) = text(entity, "ID") else {
             continue;
         };
         for field in spec::system_user::audit_fields() {
             let origin = format!("audit:{}", field.name());
-            add(id, origin, field.name(), field.label());
+            let i = add(id, origin, field.name(), field.label());
+            if field.lookup_entity().is_some() {
+                targets.push((i, Some(user), false));
+            }
+        }
+    }
+    for (name, label) in USER_FIELDS {
+        if !user_fields.iter().any(|field| field == name) {
+            add(user, format!("user:{name}"), name, label);
         }
     }
     for relation in &relations {

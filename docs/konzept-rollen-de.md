@@ -1,12 +1,12 @@
 # Konzept: Rollen und Rechte
 
-Status: abgestimmt, Umsetzung begonnen.
+Status: umgesetzt. Bedienung und Einrichtung stehen in `config.md`, Abschnitt 5a, und `customizing-de.md`, Abschnitt 13.
 
 ## Ziel
 
 Der Server soll unterscheiden, wer welche Daten lesen und ändern und wer welche Funktionen starten darf. Heute darf jeder aktive Benutzer alles. Anlass ist der JSON-Import: Wer ihn erreicht, kann Daten in fast jede Entität schreiben und die Skripte ändern.
 
-## Heutiger Stand
+## Stand vor den Rollen
 
 - **Anmeldung:** Ein vorgeschalteter Proxy meldet den Benutzer an und setzt den Header `X-Forwarded-User`. Der Server vertraut diesem Header.
 - **Benutzer:** Unbekannte Benutzer legt der Server beim ersten Zugriff als aktiven `SystemUser` an. Ohne Header gilt der Default User `none@localhost`, sofern `AUTH_REQUIRED` nicht gesetzt ist.

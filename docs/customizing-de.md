@@ -591,7 +591,8 @@ Die Adresse des Zieldienstes steht nur in der Serverkonfiguration, hier
   er nicht erreichbar ist oder einen anderen Fehler meldet; `503`, wenn er in `PROXY_UPSTREAMS` fehlt;
   `504` bei Zeitüberschreitung; `500` bei Fehlern im Skript.
 * Zugriffe und der letzte Fehler stehen in `/status` unter `proxies` und in der 3270-Ansicht `proxy`.
-* Ohne `AUTH_REQUIRED` kann jeder mit Zugriff auf den Server die Weiterleitungen aufrufen.
+* Ohne `AUTH_REQUIRED` kann jeder mit Zugriff auf den Server die Weiterleitungen aufrufen. Mit Rollen
+  (Abschnitt 13) braucht der Benutzer das Leserecht für den Satz.
 
 ## 12. Rust-Extensions
 
@@ -608,7 +609,89 @@ Eigene Buttons rufen eine Funktion aus einem UI5-Modul auf: in der Liste über `
 Object Page über `header.actions` in `object_page_content`. Beispiel ist der JSON-Import
 (`fiori-server/src/json_import/service.rs` und `dialog.js`), siehe `config.md`, Abschnitt 7.
 
-## 13. Konfiguration beim Start
+Mit eingeschalteten Rollen (Abschnitt 13) gilt zusätzlich:
+
+* **Eigene Routen** erreicht nur der Administrator, solange `route_access` sie nicht nennt. `Open` gibt
+  eine Route für alle frei und passt für Module und Fragmente. `Checked` heißt, dass der Handler die
+  Rechte selbst prüft.
+* **Eigene Buttons** nennen mit `"requiredAction": "<Aktion>"` die Aktion, deren Recht sie brauchen. Ohne
+  das Recht fehlt der Button. Ohne diese Angabe ist er immer sichtbar. Der Handler muss das Recht
+  trotzdem prüfen.
+
+## 13. Rollen und Rechte
+
+Rollen legen fest, wer welche Datensätze lesen, anlegen, ändern und löschen und wer welche Aktionen
+starten darf. Sie stehen in `ddic.json` auf oberster Ebene neben `entities` und `apps`, nicht in
+Paketdateien. Wirksam sind sie nur mit `ROLES=1`. Einschalten und Zuordnen beschreibt `config.md`,
+Abschnitt 5a.
+
+Ein Beispiel für das CRM (`poc-crm/`):
+
+```json
+"roles": [
+  {
+    "name": "sales",
+    "label": "Vertrieb",
+    "grants": [
+      { "entity": "*", "read": "all" },
+      { "entity": "SystemUser", "read": "all" },
+      { "entity": "Account", "read": "all", "create": "own", "update": "org" },
+      { "entity": "Contact", "read": "all", "create": "own", "update": "org", "delete": "own" },
+      { "entity": "Opportunity", "read": "all", "create": "own", "update": "own", "delete": "own" }
+    ]
+  },
+  {
+    "name": "importer",
+    "label": "Datenimport",
+    "grants": [
+      { "entity": "JsonImport", "read": "all", "actions": { "import": "all" } }
+    ]
+  }
+]
+```
+
+| Angabe | Bedeutung |
+|---|---|
+| `name`, `label` | Name für die Zuordnung und Bezeichnung in der Auswahlhilfe |
+| `default` | `true`: gilt für jeden aktiven Benutzer ohne Zuordnung |
+| `entity` | Name der Entität; `*` steht für alle Entitäten des Modells, aber nicht für `SystemUser`, `SystemOrgUnit` und `JsonImport` |
+| `read`, `create`, `update`, `delete` | Stufe des Rechts, ohne Angabe `none` |
+| `actions` | Stufe je Aktion, `*` für alle Aktionen der Entität |
+
+| Stufe | Gilt für |
+|---|---|
+| `none` | keinen Satz |
+| `own` | Sätze, deren `Owner` der Benutzer ist |
+| `org` | zusätzlich Sätze, deren `Owner` zur eigenen Einheit oder einer Einheit darunter gehört |
+| `all` | alle Sätze, auch ohne `Owner` |
+
+Beim Schreiben von Rollen zu beachten:
+
+* **Rechte addieren sich.** Bei mehreren Rollen und Einträgen gilt je Recht die höchste Stufe. Ein
+  eigener Eintrag schränkt `*` also nicht ein: Wer nur eigene Verkaufschancen sehen soll, darf keine
+  Rolle mit `"entity": "*", "read": "all"` haben.
+* **Lesen ist die Grundlage.** Keine Stufe darf höher sein als die für `read`.
+* **Namen von Benutzern** in „Owner“ oder „Created By“ sieht nur, wer `SystemUser` lesen darf. Sonst
+  bleiben die Felder leer, und beim Bearbeiten steht im Feld „Owner“ eine ID. Für die meisten Rollen
+  ist `read: all` auf `SystemUser` sinnvoll. Mehr als Lesen lässt sich dort und bei `SystemOrgUnit`
+  nicht vergeben.
+* **Verknüpfte Sätze** folgen ihren eigenen Rechten. Wer Kontakte, aber keine Firmen lesen darf, sieht
+  am Kontakt auch den Namen der Firma nicht. Filtern und Sortieren über eine Verknüpfung
+  (`account/city`) braucht dort `read: all`. Auch Entitäten für Währungen und Einheiten müssen lesbar sein.
+* **Kompositionen** (`owned`) bekommen keine eigenen Rechte. Positionen folgen ihrem Auftrag.
+* **Festwertlisten** darf jeder aktive Benutzer lesen, sie bekommen ebenfalls keine Rechte.
+* **Ohne Feld `Owner`** (`audited: false`) sind nur `none` und `all` möglich.
+* **Aktionen** geben alles frei, was ihr Skript tut. Skripte selbst werden nicht geprüft.
+* **Weiterleitungen** (Abschnitt 11) brauchen das Leserecht für ihren Satz.
+* **Import:** `importer` darf Importe nur starten. Was dabei geschrieben wird, bestimmen die übrigen
+  Rollen des Benutzers. Wer `create` oder `update` auf `JsonImport` bekommt, ändert Skripte, die andere
+  mit ihren Rechten ausführen.
+* **Neue Entitäten** sieht außer dem Administrator niemand, bis eine Rolle sie nennt oder `*` sie erfasst.
+
+Fehler in den Rollen, etwa unbekannte Entitäten, Aktionen oder Stufen, verhindern den Start mit einem
+Hinweis, auch wenn `ROLES` ausgeschaltet ist.
+
+## 14. Konfiguration beim Start
 
 | Option | Env | Zweck |
 |---|---|---|
@@ -631,7 +714,7 @@ sich skalare Felder für die Anzeige als DataPoints im Object-Page-Kopf auswähl
 Die DataPoints sind im Kopf schreibgeschützt. Die Felder bleiben zusätzlich im normalen
 Bearbeitungsformular editierbar.
 
-## 14. Arbeitsablauf
+## 15. Arbeitsablauf
 
 1. Gewünschte Änderung zuordnen: Formatierung, Abschnitt, Spalte, Tab, Skript oder Code.
 2. Deklarativ: `ddic.json` anpassen, Schema prüft beim Start (unbekannte Schlüssel sind Fehler).
@@ -671,7 +754,7 @@ Entitäten im Dictionary. Referenzierte Eltern ohne eigene Seeds müssen bereits
 Für Verweise feste `ID`-Werte vergeben und im Kind den Fremdschlüssel passend zu
 `many_property` setzen: beispielsweise `operation_ID` bei `many_property: "operation"`.
 
-## 15. Bekannte Einschränkungen
+## 16. Bekannte Einschränkungen
 
 * **Designer: `ui`-Blöcke sind nicht editierbar.** Beim Speichern im Designer werden die
   ursprünglichen Atom-Felder übernommen, damit bleiben vorhandene `ui`-Blöcke erhalten. Neue Werte

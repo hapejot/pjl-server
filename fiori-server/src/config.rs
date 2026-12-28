@@ -83,7 +83,7 @@ pub struct Cli {
     #[arg(long, env = "AUTH_REQUIRED")]
     pub auth_required: bool,
 
-    /// JSON-Import ueber die Systementitaet `JsonImport`. Standard: aus, denn ohne Rollen
+    /// JSON-Import ueber die Systementitaet `JsonImport`. Standard: aus, denn ohne `ROLES`
     /// kann jeder Benutzer Skripte aendern und Daten importieren. Nicht im Designer.
     #[arg(long, env = "JSON_IMPORT", value_parser = clap::builder::BoolishValueParser::new())]
     pub json_import: bool,

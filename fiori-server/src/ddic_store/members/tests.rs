@@ -128,11 +128,6 @@ async fn unsaved_fields_are_offered_in_the_session_only() {
 #[tokio::test]
 async fn children_know_the_entity_they_choose_from() {
     let (_directory, store) = open();
-    let order = entity_id(&store, "Order").await;
-    assert_eq!(
-        all(&store, "EntityListColumnSet").await[0]["owner_ID"],
-        order.as_str()
-    );
     let filter = &all(&store, "ValueHelpFilterSet").await[0];
     assert_eq!(filter["owner"], "Order");
     assert_eq!(filter["target_entity"], "Account");

@@ -66,17 +66,16 @@ mod tempdir {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    fn uuid_like() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-            + rand_seed()
-    }
-    fn rand_seed() -> u128 {
+    /// Zeit und Zaehler getrennt: als Summe konnten parallele Tests denselben Pfad bekommen
+    /// und sich gegenseitig die Skripte ueberschreiben.
+    fn uuid_like() -> String {
         use std::sync::atomic::{AtomicU64, Ordering};
         static N: AtomicU64 = AtomicU64::new(0);
-        N.fetch_add(1, Ordering::Relaxed) as u128
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        format!("{nanos}-{}", N.fetch_add(1, Ordering::Relaxed))
     }
 }
 

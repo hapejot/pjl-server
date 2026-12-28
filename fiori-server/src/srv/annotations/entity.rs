@@ -141,22 +141,42 @@ impl Annotations {
                     continue;
                 }
                 let mut targets = Collection::new();
+                let mut tables = Collection::new();
                 for t in side_effects {
-                    targets = targets.add_property_path(t);
+                    if is_table_path(ddic, x, t) {
+                        tables = tables.add_navigation_property_path(t);
+                    } else {
+                        targets = targets.add_property_path(t);
+                    }
                 }
                 // Je Quellfeld ein eigener Qualifier: ohne ihn ueberschreiben sich die
                 // Eintraege gleichen Terms, und FE kennt nur den letzten.
-                let mut ann = Annotation::new("Common.SideEffects").record(
-                    Record::new("Common.SideEffectsType")
-                        .add(
-                            PropertyValue::new("SourceProperties")
-                                .collection(Collection::new().add_property_path(f.name())),
-                        )
-                        .add(PropertyValue::new("TargetProperties").collection(targets)),
+                let mut record = Record::new("Common.SideEffectsType").add(
+                    PropertyValue::new("SourceProperties")
+                        .collection(Collection::new().add_property_path(f.name())),
                 );
+                if !targets.is_empty() {
+                    record = record.add(PropertyValue::new("TargetProperties").collection(targets));
+                }
+                if !tables.is_empty() {
+                    record = record.add(PropertyValue::new("TargetEntities").collection(tables));
+                }
+                let mut ann = Annotation::new("Common.SideEffects").record(record);
                 ann.qualifier = Some(f.name().to_string());
                 main_annotations.annotations.push(ann);
             }
+        }
+
+        // Anlegen oder Loeschen in einer Tabelle laedt eine andere neu.
+        for (source, target) in x.table_side_effects() {
+            let path = |nav: &str| Collection::new().add_navigation_property_path(nav);
+            let mut ann = Annotation::new("Common.SideEffects").record(
+                Record::new("Common.SideEffectsType")
+                    .add(PropertyValue::new("SourceEntities").collection(path(source)))
+                    .add(PropertyValue::new("TargetEntities").collection(path(target))),
+            );
+            ann.qualifier = Some(format!("{source}{target}"));
+            main_annotations.annotations.push(ann);
         }
 
         annotations.push(main_annotations);
@@ -417,4 +437,23 @@ fn merge_by_target(blocks: Vec<Annotations>) -> Vec<Annotations> {
         }
     }
     out
+}
+
+/// Zeigt `path` (`<einwertige Navigation>/<Sammelnavigation>`) auf eine Tabelle?
+fn is_table_path(ddic: &DataDictionary, x: &EntitySpec, path: &str) -> bool {
+    path.split_once('/').is_some_and(|(nav, table)| {
+        x.field_by_name(nav)
+            .and_then(FieldSpec::lookup_entity)
+            .and_then(|entity| ddic.active_entity(entity))
+            .and_then(|entity| entity.field_by_name(table))
+            .is_some_and(|field| {
+                matches!(
+                    field,
+                    FieldSpec::Lookup {
+                        collection: true,
+                        ..
+                    }
+                )
+            })
+    })
 }

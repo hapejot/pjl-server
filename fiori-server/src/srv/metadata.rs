@@ -25,6 +25,26 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
         .active_entities()
         .map(|x| EntityType::from_entity(&ddic, x))
         .collect();
+    // Ueber `Partner` erkennt UI5, dass `entity/_ListFields` von einer Zeile aus deren eigene
+    // Tabelle ist, und laedt sie nach einem Side Effect neu. Nur der Designer nutzt das.
+    if state.sticky.is_some() {
+        for relationship in ddic.relationships() {
+            let (one, many) = (relationship.one_property(), relationship.many_property());
+            for (entity, name, partner) in [
+                (relationship.one(), one, many),
+                (relationship.many(), many, one),
+            ] {
+                let navigation = entity_lst
+                    .iter_mut()
+                    .filter(|x| x.name == entity)
+                    .flat_map(|x| x.navigation_properties.iter_mut())
+                    .find(|n| n.name == name);
+                if let Some(navigation) = navigation {
+                    navigation.partner = Some(partner.to_string());
+                }
+            }
+        }
+    }
     entity_lst.extend(projections.iter().map(|p| p.entity_type(&ddic)));
     let mut entity_set_lst: Vec<EntitySet> = ddic
         .active_entities()

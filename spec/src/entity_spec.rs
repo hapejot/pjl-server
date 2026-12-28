@@ -641,6 +641,16 @@ pub struct EntitySpec {
     /// `IsActiveEntity` Teil des Schluessels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) primary_key: Option<String>,
+
+    /// Die Saetze legt der Store an. Die Oberflaeche bietet weder Anlegen noch Loeschen an.
+    /// Nur im Metamodell des Designers, nicht Teil von `ddic.json`.
+    #[serde(skip)]
+    pub(crate) fixed_rows: bool,
+
+    /// Anlegen und Loeschen in der ersten Tabelle laedt die zweite neu (Sammelnavigationen).
+    /// Nur im Metamodell des Designers, nicht Teil von `ddic.json`.
+    #[serde(skip)]
+    pub(crate) table_side_effects: Vec<(String, String)>,
 }
 
 /// Titelfeld einer Entitaet ohne eigene Angabe.
@@ -1293,7 +1303,25 @@ impl EntitySpec {
             audited: true,
             ui: None,
             primary_key: None,
+            fixed_rows: false,
+            table_side_effects: vec![],
         }
+    }
+
+    /// Anlegen und Loeschen in der Oberflaeche abschalten (siehe `EntitySpec::fixed_rows`).
+    pub fn with_fixed_rows(mut self) -> Self {
+        self.fixed_rows = true;
+        self
+    }
+
+    /// Tabellenpaare (Quelle, Ziel), siehe `EntitySpec::table_side_effects`.
+    pub fn table_side_effects(&self) -> &[(String, String)] {
+        &self.table_side_effects
+    }
+
+    /// `true`, wenn der Store die Saetze selbst anlegt.
+    pub fn fixed_rows(&self) -> bool {
+        self.fixed_rows
     }
 
     /// Macht ein Atom-Feld zum Primaerschluessel (siehe `EntitySpec::primary_key`).

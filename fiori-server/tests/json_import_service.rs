@@ -6,12 +6,14 @@ use axum::{
     Router,
     body::Body,
     http::{Method, Request, StatusCode},
+    routing::get,
 };
 use data_store::StaticSchema;
 use fiori_server::{
     AppState,
     config::{ServerConfig, ServerMode},
     extension::Extension,
+    flp,
     hook::Extender,
     json_import::service::JsonImportExtension,
     srv,
@@ -35,9 +37,13 @@ fn dictionary() -> DataDictionary {
 }
 
 async fn app() -> Router {
-    let mut ddic = dictionary();
+    app_for(dictionary()).await
+}
+
+async fn app_for(mut ddic: DataDictionary) -> Router {
     ddic.inject_json_import().unwrap();
     ddic.inject_system_user();
+    ddic.apply_value_list_lookups().unwrap();
     let mut active = ddic.clone();
     active.activate();
     let schema = spec_schema::schema_from_ddic(&active).unwrap();
@@ -113,6 +119,96 @@ async fn check_then_run() {
     }
     let (_, stored) = send(&app, Method::GET, "/Service/AccountSet", "").await;
     assert_eq!(stored["value"].as_array().unwrap().len(), 2);
+}
+
+/// Kontakte mit dem Modell aus `poc-crm`: Die Datei nennt die Firma beim Namen.
+#[tokio::test]
+async fn contacts_are_linked_to_their_accounts() {
+    let model = serde_json::from_str(include_str!("../../poc-crm/ddic.json")).unwrap();
+    let app = app_for(model).await;
+    let mut imports = Vec::new();
+    for (name, target, match_fields, script) in [
+        (
+            "Firmen",
+            "Account",
+            "lower(name)",
+            "[.Kunden.rows[] | {name: .Firma} | select(.name)] | unique",
+        ),
+        (
+            "Kontakte",
+            "Contact",
+            "lower(name), lower(account_ID)",
+            "[.Kunden.rows[] | select(.Name) | {name: .Name, account_ID: .Firma, phone: .Telefon}]",
+        ),
+    ] {
+        let definition = json!({"name": name, "target_entity": target,
+            "match_fields": match_fields, "script": script, "IsActiveEntity": true});
+        let (status, definition) = create(&app, definition).await;
+        assert_eq!(status, StatusCode::CREATED, "{definition}");
+        imports.push(format!("/import/{}", definition["ID"].as_str().unwrap()));
+    }
+    let [accounts, contacts] = imports.try_into().unwrap();
+    // Anna Muster gibt es in zwei Firmen, das sind zwei Kontakte.
+    let mut file = json!({"Kunden": {"rows": [
+        {"Firma": "Muster GmbH", "Name": "Anna Muster", "Telefon": "111"},
+        {"Firma": "Muster GmbH", "Name": "Bernd Beispiel", "Telefon": 222},
+        {"Firma": "Süd AG", "Name": "Anna Muster", "Telefon": null},
+        {"Firma": "Süd AG", "Name": null},
+        {"Firma": null, "Name": "Ohne Firma"},
+    ]}});
+    let import = async |uri: &str, mode: &str, file: &Value| {
+        let uri = format!("{uri}?mode={mode}");
+        let (status, report) = send(&app, Method::POST, &uri, file).await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        let counts = ["created", "updated", "unchanged", "failed"]
+            .map(|field| report[field].as_u64().unwrap());
+        (counts, report["errors"].clone())
+    };
+    // Kontakt -> (Firma, Telefon), sortiert.
+    let stored = async || {
+        let uri = "/Service/ContactSet?$expand=account";
+        let (status, answer) = send(&app, Method::GET, uri, "").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let mut contacts: Vec<_> = answer["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| json!([c["name"], c["account"]["name"], c["phone"]]))
+            .collect();
+        contacts.sort_by_key(Value::to_string);
+        json!(contacts)
+    };
+
+    // Ohne die Firmen lassen sich die Kontakte nicht zuordnen.
+    let (counts, errors) = import(&contacts, "check", &file).await;
+    assert_eq!(counts, [1, 0, 0, 3], "{errors}");
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Muster GmbH"),
+        "{errors}"
+    );
+
+    assert_eq!(import(&accounts, "run", &file).await.0, [2, 0, 0, 0]);
+    assert_eq!(import(&contacts, "check", &file).await.0, [4, 0, 0, 0]);
+    assert_eq!(stored().await, json!([]), "der Probelauf schreibt nichts");
+    assert_eq!(import(&contacts, "run", &file).await.0, [4, 0, 0, 0]);
+    let mut expected = json!([
+        ["Anna Muster", "Muster GmbH", "111"],
+        ["Anna Muster", "Süd AG", null],
+        ["Bernd Beispiel", "Muster GmbH", "222"],
+        ["Ohne Firma", null, null],
+    ]);
+    assert_eq!(stored().await, expected);
+
+    // Zweiter Lauf: nur die neue Telefonnummer aendert sich, die Schreibweise der Namen nicht.
+    file["Kunden"]["rows"][0]["Telefon"] = json!("999");
+    file["Kunden"]["rows"][0]["Name"] = json!("ANNA MUSTER");
+    file["Kunden"]["rows"][0]["Firma"] = json!("MUSTER GMBH");
+    assert_eq!(import(&contacts, "run", &file).await.0, [0, 1, 3, 0]);
+    expected[0][2] = json!("999");
+    assert_eq!(stored().await, expected);
 }
 
 #[tokio::test]
@@ -216,8 +312,66 @@ async fn only_valid_definitions_become_active() {
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
+/// Button in Liste und Detailseite, nur in der App der Importdefinitionen.
+#[tokio::test]
+async fn the_apps_offer_the_button() {
+    let mut ddic = dictionary();
+    ddic.inject_json_import().unwrap();
+    ddic.inject_system_user();
+    let sandbox = Sandbox::new("unbenutzt", Limits::default());
+    let extension: Arc<dyn Extension> = Arc::new(JsonImportExtension::new(&ddic, sandbox));
+    let mut active = ddic.clone();
+    active.activate();
+    let schema = spec_schema::schema_from_ddic(&active).unwrap();
+    let store = RelationalStore::open_in_memory(Arc::new(StaticSchema::new(schema)))
+        .await
+        .unwrap();
+    let config = Arc::new(ServerConfig::defaults(ServerMode::Runtime));
+    let state =
+        AppState::new(Arc::new(store), config, ddic).with_extensions(vec![extension.clone()]);
+    let app = Router::new()
+        .route("/apps/{app}/manifest.json", get(flp::app_manifest_handler))
+        .with_state(state.clone())
+        .merge(extension.routes(state));
+
+    let list = "/sap.ui5/routing/targets/JsonImportList/options/settings/controlConfiguration\
+                /@com.sap.vocabularies.UI.v1.LineItem/actions/ImportJsonData/press";
+    let page = "/sap.ui5/routing/targets/JsonImportObjectPage/options/settings/content\
+                /header/actions/ImportJsonData/press";
+    let uri = "/apps/JsonImport/manifest.json";
+    let (_, manifest) = send(&app, Method::GET, uri, "").await;
+    for (pointer, function) in [(list, "openFromList"), (page, "openFromPage")] {
+        let press = format!("jsonimport.ext.ImportDialog.{function}");
+        assert_eq!(manifest.pointer(pointer), Some(&json!(press)));
+    }
+    let uri = "/apps/SystemUser/manifest.json";
+    let (_, manifest) = send(&app, Method::GET, uri, "").await;
+    assert!(manifest["sap.ui5"].is_object());
+    assert!(!manifest.to_string().contains("ImportJsonData"));
+    let (status, _) = send(&app, Method::GET, "/ext/jsonimport/ImportDialog.js", "").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// Die Auswahlhilfe bietet genau die Entitaeten an, die als Ziel erlaubt sind.
 #[test]
-fn the_entity_name_is_reserved() {
+fn targets_are_the_entities_of_the_model() {
+    let mut ddic = dictionary();
+    ddic.inject_json_import().unwrap();
+    ddic.inject_system_user();
+    ddic.apply_value_list_lookups().unwrap();
+    let [list] = ddic.value_lists() else {
+        panic!("genau eine Liste erwartet")
+    };
+    let targets: Vec<_> = list
+        .values()
+        .iter()
+        .map(|v| (v.code(), v.label()))
+        .collect();
+    assert_eq!(targets, [("Account", "Accounts")]);
+}
+
+#[test]
+fn the_names_are_reserved() {
     let mut ddic = dictionary();
     ddic.inject_json_import().unwrap();
     assert!(ddic.inject_json_import().is_err());

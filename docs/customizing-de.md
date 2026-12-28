@@ -600,9 +600,13 @@ Für Routen, Actions und Logik, die nicht in Rhai passt, implementiert man den T
 an `server::run_with` weiter. Dafür braucht es ein eigenes
 Binary nach dem Vorbild von `fiori-server/src/bin/pjl-runtime.rs`.
 
-Der Trait bietet u. a. `routes`, `object_page_content`, `list_views`, `list_columns`, `hidden_fields`,
+Der Trait bietet u. a. `routes`, `object_page_content`, `list_views`, `list_columns`, `list_actions`, `hidden_fields`,
 `ui5_modules`, `controller_extensions`, `hooks`, `actions`. Für reine Anzeige ist das nicht nötig,
 das lässt sich über `ui` lösen.
+
+Eigene Buttons rufen eine Funktion aus einem UI5-Modul auf: in der Liste über `list_actions`, auf der
+Object Page über `header.actions` in `object_page_content`. Beispiel ist der JSON-Import
+(`fiori-server/src/json_import/service.rs` und `dialog.js`), siehe `config.md`, Abschnitt 7.
 
 ## 13. Konfiguration beim Start
 

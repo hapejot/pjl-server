@@ -1,5 +1,5 @@
-//! Anbindung an den Server: Pruefung der Definitionen beim Sichern und Route
-//! `POST /import/{ID}?mode=check|run`.
+//! Anbindung an den Server: Pruefung der Definitionen beim Sichern, Route
+//! `POST /import/{ID}?mode=check|run` und Button mit Dialog in der App.
 
 use std::sync::Arc;
 
@@ -7,7 +7,10 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::post};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
 use bytes::Bytes;
 use data_store::{DataRecord, EntityKey, ReadHooks, StoreError};
 use jq_sandbox::{JqError, Sandbox};
@@ -15,7 +18,7 @@ use odata::query::ODataQuery;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use spec::data_dictionary::DataDictionary;
-use spec::json_import::{JSON_IMPORT_SET, MATCH_FIELDS, NAME, SCRIPT, TARGET_ENTITY};
+use spec::json_import::{JSON_IMPORT, JSON_IMPORT_SET, MATCH_FIELDS, NAME, SCRIPT, TARGET_ENTITY};
 use tokio::sync::Mutex;
 use tracing::{error, info};
 use uuid::Uuid;
@@ -26,7 +29,10 @@ use crate::extension::Extension;
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
 use crate::system_user::CURRENT_USER;
 
-/// Groesste Datei in Byte.
+/// Dialog zum Hochladen (UI5-Modul `jsonimport/ext/ImportDialog`).
+const DIALOG_JS: &str = include_str!("dialog.js");
+
+/// Groesste Datei in Byte. `dialog.js` prueft dieselbe Grenze vor dem Senden.
 const MAX_FILE: usize = 20 * 1024 * 1024;
 
 pub struct JsonImportExtension {
@@ -55,6 +61,13 @@ impl Extension for JsonImportExtension {
         Router::new()
             .route("/import/{id}", post(handle))
             .layer(DefaultBodyLimit::max(MAX_FILE))
+            .route(
+                "/ext/jsonimport/ImportDialog.js",
+                get(|| async {
+                    let javascript = "application/javascript; charset=utf-8";
+                    ([(header::CONTENT_TYPE, javascript)], DIALOG_JS)
+                }),
+            )
             .with_state(ImportState {
                 app: state,
                 sandbox: self.sandbox.clone(),
@@ -68,7 +81,37 @@ impl Extension for JsonImportExtension {
             sandbox: self.sandbox.clone(),
         })]
     }
+
+    fn ui5_paths(&self) -> Vec<(String, String)> {
+        vec![("jsonimport.ext".into(), "/ext/jsonimport".into())]
+    }
+
+    fn list_actions(&self, entity: &str) -> Option<Value> {
+        (entity == JSON_IMPORT).then(|| {
+            json!({ACTION: {
+                "press": "jsonimport.ext.ImportDialog.openFromList",
+                "text": ACTION_TEXT,
+                "requiresSelection": true,
+                "enableOnSelect": "single"
+            }})
+        })
+    }
+
+    fn object_page_content(&self, entity: &str) -> Option<Value> {
+        (entity == JSON_IMPORT).then(|| {
+            json!({"header": {"actions": {ACTION: {
+                "press": "jsonimport.ext.ImportDialog.openFromPage",
+                "text": ACTION_TEXT,
+                // Importiert wird mit der gesicherten Definition, nicht mit dem Entwurf.
+                "visible": "{= !${ui>/isEditable}}"
+            }}}})
+        })
+    }
 }
+
+/// Schluessel und Beschriftung des Buttons.
+const ACTION: &str = "ImportJsonData";
+const ACTION_TEXT: &str = "Import Json Data";
 
 #[derive(Clone)]
 struct ImportState {

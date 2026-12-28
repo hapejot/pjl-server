@@ -131,11 +131,12 @@ impl Target {
         };
         for MatchField { field, transform } in &target.match_fields {
             let column = target.column(field)?;
+            // Bei Verweisen steht in der Datei der Name des Zielsatzes, also auch ein Text.
             let is_text = matches!(column.data_type, DataType::String { .. })
-                && !matches!(column.role, ColumnRole::ForeignKey { .. });
+                || matches!(column.role, ColumnRole::ForeignKey { .. });
             if *transform != Transform::Exact && !is_text {
                 return Err(format!(
-                    "Abgleichfelder: lower und upper gibt es nur fuer Textfelder, nicht fuer '{field}'"
+                    "Abgleichfelder: lower und upper gibt es nur fuer Textfelder und Verweise, nicht fuer '{field}'"
                 ));
             }
         }
@@ -168,11 +169,24 @@ impl Target {
         Ok(column)
     }
 
-    /// Vergleichstext eines Abgleichfelds. Leerraum an den Enden zaehlt nicht.
+    /// Funktion, mit der `field` verglichen wird.
+    fn transform(&self, field: &str) -> Transform {
+        self.match_fields
+            .iter()
+            .find(|m| m.field == field)
+            .map_or(Transform::Exact, |m| m.transform)
+    }
+
+    /// Vergleichstext eines Abgleichfelds. Leerraum an den Enden zaehlt nicht. Verweise sind
+    /// hier schon aufgeloest, ihre Schluessel werden genau verglichen.
     fn match_text(&self, field: &MatchField, value: &Value) -> Option<String> {
         let column = self.entity_set().get_column(&field.field).ok()?;
+        let transform = match column.role {
+            ColumnRole::ForeignKey { .. } => Transform::Exact,
+            _ => field.transform,
+        };
         values::comparable(column, value)
-            .map(|text| field.transform.apply(text.trim()))
+            .map(|text| transform.apply(text.trim()))
             .filter(|text| !text.is_empty())
     }
 
@@ -395,7 +409,10 @@ async fn read_row(
             Err(message) => return Ok(Err(message)),
         };
         let value = match &column.role {
-            ColumnRole::ForeignKey { target_set } => references.resolve(target_set, value).await?,
+            ColumnRole::ForeignKey { target_set } => {
+                let transform = target.transform(field);
+                references.resolve(target_set, value, transform).await?
+            }
             _ => values::normalize(column, value),
         };
         match value {

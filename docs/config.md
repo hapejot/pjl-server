@@ -254,12 +254,13 @@ Der Austausch läuft über das gemeinsame Volume `export`. Der Runtime-Container
 
 ## 7. JSON-Import
 
-Mit `JSON_IMPORT=1` ergänzt der Server die Entität `JsonImport` samt App. Jeder Satz beschreibt einen Import: Zielentität, JQ-Skript und Abgleichfelder. Konzept und Regeln stehen in `konzept-json-import-de.md`.
+Mit `JSON_IMPORT=1` ergänzt der Server die Entität `JsonImport` samt App „Json Imports“ und die Festwertliste `JsonImportTarget`. Beide Namen darf das Modell dann nicht selbst verwenden. Jeder Satz beschreibt einen Import: Zielentität, JQ-Skript und Abgleichfelder. Konzept und Regeln stehen in `konzept-json-import-de.md`.
 
-- Aufruf: `POST /import/<ID>?mode=check` (Probelauf) oder `mode=run`, die Datei als Body mit `Content-Type: application/json`, höchstens 20 MB. Die Antwort ist der Bericht als JSON.
+- Bedienung: Satz markieren oder öffnen, „Import Json Data“ wählen, Datei auswählen. Nach dem Probelauf startet „Importieren“ den Import.
+- Aufruf ohne Oberfläche: `POST /import/<ID>?mode=check` (Probelauf) oder `mode=run`, die Datei als Body mit `Content-Type: application/json`, höchstens 20 MB. Die Antwort ist der Bericht als JSON.
 - Es läuft immer nur ein Import gleichzeitig, weitere warten.
 - **Rechte:** Rollen gibt es noch nicht. Jeder Benutzer mit Zugriff kann Importe ausführen und Skripte ändern. Deshalb ist die Funktion standardmäßig aus.
-- Mit fester Schemadatei (`SCHEMA`) muss diese `JsonImportSet` enthalten.
+- Mit fester Schemadatei (`SCHEMA`) muss diese `JsonImportSet` und `JsonImportTargetSet` enthalten.
 - Unter Windows gilt für JQ-Skripte nur das Zeitlimit von 30 Sekunden, keine Speichergrenze.
 
 ## Auffälligkeiten

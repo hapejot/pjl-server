@@ -9,18 +9,40 @@ use spec::data_dictionary::DataDictionary;
 use spec::system_user::SYSTEM_USER_SET;
 use spec::value_list::CODE_FIELD;
 
+use super::match_fields::Transform;
+
 struct Target {
     has_draft: bool,
     /// Saetze, auf die dieser zeigt (ohne Benutzer), fuer Pfade ueber die Eltern.
     parents: Vec<(String, KeyValue)>,
 }
 
+/// Saetze je Text, fuer jede Funktion einmal abgelegt.
+#[derive(Default)]
+struct Texts(HashMap<(Transform, String), HashSet<KeyValue>>);
+
+impl Texts {
+    fn insert(&mut self, text: &str, id: &KeyValue) {
+        for transform in [Transform::Exact, Transform::Lower, Transform::Upper] {
+            let ids = self
+                .0
+                .entry((transform, transform.apply(text)))
+                .or_default();
+            ids.insert(id.clone());
+        }
+    }
+
+    fn get(&self, text: &str, transform: Transform) -> Option<&HashSet<KeyValue>> {
+        self.0.get(&(transform, transform.apply(text)))
+    }
+}
+
 #[derive(Default)]
 struct SetIndex {
     records: HashMap<KeyValue, Target>,
-    by_name: HashMap<String, Vec<KeyValue>>,
-    /// Nur Festwertlisten: Code -> Satz.
-    by_code: HashMap<String, KeyValue>,
+    by_name: Texts,
+    /// Codes der Festwertlisten und eigene Schluessel.
+    by_code: Texts,
 }
 
 /// Liest jedes Zielset hoechstens einmal.
@@ -45,11 +67,13 @@ impl<'a> References<'a> {
         }
     }
 
-    /// Schluessel des Zielsatzes. Aeusserer Fehler: Store, innerer: Verweis nicht eindeutig.
+    /// Schluessel des Zielsatzes. Ein genauer Treffer geht vor, sonst zaehlt der Vergleich mit
+    /// `transform`. Aeusserer Fehler: Store, innerer: Verweis nicht eindeutig.
     pub async fn resolve(
         &mut self,
         set: &str,
         value: &Value,
+        transform: Transform,
     ) -> Result<Result<Value, String>, StoreError> {
         let text = match value {
             Value::Null => return Ok(Ok(Value::Null)),
@@ -66,14 +90,19 @@ impl<'a> References<'a> {
         }
         self.load(set).await?;
         let id = KeyValue::parse(&text);
-        let index = &self.sets[set];
-        if index.records.contains_key(&id) {
+        if self.sets[set].records.contains_key(&id) {
             return Ok(Ok(json!(id.to_string())));
         }
-        if let Some(id) = index.by_code.get(&text) {
-            return Ok(Ok(json!(id.to_string())));
+        let mut found = HashSet::new();
+        for transform in [Transform::Exact, transform] {
+            found = match self.sets[set].by_code.get(&text, transform) {
+                Some(ids) => ids.clone(),
+                None => self.find(set, &text, transform).await?,
+            };
+            if !found.is_empty() {
+                break;
+            }
         }
-        let found = self.find(set, &text).await?;
         let mut ids = found.iter();
         Ok(match (ids.next(), ids.next()) {
             (Some(id), None) => Ok(json!(id.to_string())),
@@ -95,22 +124,27 @@ impl<'a> References<'a> {
     }
 
     /// Zuerst der ganze Text als Name, denn ein `/` kann zum Namen gehoeren (`A/B GmbH`).
-    async fn find(&mut self, set: &str, text: &str) -> Result<HashSet<KeyValue>, StoreError> {
+    async fn find(
+        &mut self,
+        set: &str,
+        text: &str,
+        transform: Transform,
+    ) -> Result<HashSet<KeyValue>, StoreError> {
         self.load(set).await?;
-        if let Some(ids) = self.sets[set].by_name.get(text) {
-            return Ok(ids.iter().cloned().collect());
+        if let Some(ids) = self.sets[set].by_name.get(text, transform) {
+            return Ok(ids.clone());
         }
         // Von rechts: auch der Name des Elternsatzes darf ein `/` enthalten.
         for (position, _) in text.rmatch_indices('/') {
             let (path, name) = (text[..position].trim(), text[position + 1..].trim());
-            let Some(candidates) = self.sets[set].by_name.get(name).cloned() else {
+            let Some(candidates) = self.sets[set].by_name.get(name, transform).cloned() else {
                 continue;
             };
             let mut found = HashSet::new();
             for id in candidates {
                 let parents = self.sets[set].records[&id].parents.clone();
                 for (parent_set, parent) in parents {
-                    if Box::pin(self.find(&parent_set, path))
+                    if Box::pin(self.find(&parent_set, path, transform))
                         .await?
                         .contains(&parent)
                     {
@@ -154,10 +188,13 @@ impl<'a> References<'a> {
                     .filter(|text| !text.is_empty())
             };
             if let Some(name) = title.and_then(text) {
-                index.by_name.entry(name).or_default().push(record.id());
+                index.by_name.insert(&name, &record.id());
             }
             if let Some(code) = is_value_list.then(|| text(CODE_FIELD)).flatten() {
-                index.by_code.insert(code, record.id());
+                index.by_code.insert(&code, &record.id());
+            }
+            if let KeyValue::Text(key) = record.id() {
+                index.by_code.insert(&key, &record.id());
             }
             let parents = foreign_keys
                 .iter()

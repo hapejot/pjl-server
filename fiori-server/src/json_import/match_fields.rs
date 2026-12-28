@@ -1,8 +1,9 @@
 //! Abgleichfelder: `lower(name), account_ID`.
 //!
-//! Die Funktionen gelten nur fuer den Vergleich, nie fuer den gespeicherten Wert.
+//! Die Funktionen gelten nur fuer den Vergleich, nie fuer den gespeicherten Wert. Bei Verweisen
+//! gelten sie fuer die Suche nach dem Namen des Zielsatzes.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Transform {
     Exact,
     Lower,

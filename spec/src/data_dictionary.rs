@@ -1337,19 +1337,30 @@ impl DataDictionary {
         &self.converted_value_fields
     }
 
-    /// Ergaenzt das Dictionary um die Importdefinitionen: Entitaet `JsonImport` und ihre
-    /// App. Muss vor [`Self::inject_system_user`] laufen. Nur im Speicher.
+    /// Ergaenzt das Dictionary um die Importdefinitionen: Entitaet `JsonImport`, ihre App
+    /// und die Festwertliste `JsonImportTarget` mit den Entitaeten des Modells. Muss vor
+    /// [`Self::inject_system_user`] laufen. Nur im Speicher.
     ///
-    /// Anders als `SystemUser` darf das Modell die Entitaet nicht selbst deklarieren.
+    /// Anders als `SystemUser` darf das Modell diese Namen nicht selbst verwenden.
     pub fn inject_json_import(&mut self) -> Result<(), String> {
         use crate::json_import as ji;
 
-        if self.entities.iter().any(|e| e.name == ji::JSON_IMPORT) {
-            return Err(format!(
-                "Entitaet '{}' ist fuer den JSON-Import reserviert",
-                ji::JSON_IMPORT
-            ));
+        for name in [ji::JSON_IMPORT, ji::JSON_IMPORT_TARGET] {
+            if self.entities.iter().any(|e| e.name == name)
+                || self.value_lists.iter().any(|l| l.name == name)
+            {
+                return Err(format!(
+                    "Der Name '{name}' ist fuer den JSON-Import reserviert"
+                ));
+            }
         }
+        let targets = self
+            .entities
+            .iter()
+            .filter(|e| e.name != crate::system_user::SYSTEM_USER)
+            .map(|e| (e.name.clone(), e.type_name_plural.clone()))
+            .collect();
+        self.value_lists.push(ji::targets(targets));
         let package = crate::system_user::PACKAGE;
         self.add_package(Package::new(package));
         self.entities.push(ji::entity(package));

@@ -31,7 +31,7 @@ Der Server ergänzt die Entität beim Laden im Speicher, wie heute `SystemUser`.
 | `name` | Bezeichnung, eindeutig | `Kontakte aus Excel` |
 | `target_entity` | genau eine Zielentität | `Contact` |
 | `script` | JQ-Skript, mehrzeilig | siehe unten |
-| `match_fields` | Felder, an denen ein vorhandener Satz erkannt wird, Pflicht | `lower(name), account_ID` |
+| `match_fields` | Felder, an denen ein vorhandener Satz erkannt wird, Pflicht | `lower(name), lower(account_ID)` |
 
 Beim Sichern prüft der Server, ob die Zielentität und die Abgleichfelder existieren und das Skript lesbar ist. Leere Abgleichfelder sind ein Fehler, sonst entstünden beim zweiten Lauf Duplikate. `SystemUser`, `JsonImport` und Festwertlisten sind als Ziel nicht erlaubt.
 
@@ -47,7 +47,7 @@ Enthält eine Datei Daten für mehrere Entitäten, wird je Entität ein eigener 
 | `lower(name)` | beide Seiten in Kleinbuchstaben |
 | `upper(name)` | beide Seiten in Großbuchstaben |
 
-Die Funktionen gelten nur für den Vergleich. Mit `lower(name)` gelten `Muster GmbH` und `muster gmbh` als dieselbe Firma. Ein neuer Satz bekommt die Schreibweise aus der Datei, bei einem vorhandenen bleibt die gespeicherte. Unbekannte Funktionen werden beim Sichern abgelehnt; weitere lassen sich später ergänzen. Erlaubt sind die Funktionen nur auf Textfeldern.
+Die Funktionen gelten nur für den Vergleich. Mit `lower(name)` gelten `Muster GmbH` und `muster gmbh` als dieselbe Firma. Ein neuer Satz bekommt die Schreibweise aus der Datei, bei einem vorhandenen bleibt die gespeicherte. Unbekannte Funktionen werden beim Sichern abgelehnt; weitere lassen sich später ergänzen. Erlaubt sind die Funktionen auf Textfeldern und Verweisen. Mit `lower(account_ID)` findet `MUSTER GMBH` in der Datei auch die Firma `Muster GmbH`; gibt es eine Firma in genau dieser Schreibweise, geht sie vor.
 
 ### Skript
 
@@ -73,7 +73,7 @@ Das Skript erhält die hochgeladene Datei und liefert eine Liste von Sätzen der
 ### Regeln beim Import
 
 - **Werte:** Leerzeichen am Anfang und Ende von Texten entfallen, leere Texte gelten als `null`. Zahlen werden in Textfeldern zu Text. Dezimalzahlen als Text brauchen einen Punkt, Datumswerte das Format `JJJJ-MM-TT`, Zeitpunkte eine Zeitzone. Unbekannte Felder sind ein Fehler, damit Tippfehler auffallen.
-- **Verweise:** `..._ID` darf eine GUID oder den Namen des Zielsatzes enthalten. Gesucht wird zuerst der ganze Text als Name, danach als Pfad „Elternsatz/Name“. Kein oder mehrere Treffer sind ein Fehler. Bei Festwertlisten gilt auch der Code. Sätze, die derselbe Import erst anlegt, werden noch nicht gefunden; dafür ist ein zweiter Lauf nötig.
+- **Verweise:** `..._ID` darf eine GUID oder den Namen des Zielsatzes enthalten. Gesucht wird zuerst der ganze Text als Name, danach als Pfad „Elternsatz/Name“. Groß- und Kleinschreibung zählt, außer das Feld steht mit `lower` oder `upper` in den Abgleichfeldern. Kein oder mehrere Treffer sind ein Fehler. Bei Festwertlisten gilt auch der Code. Sätze, die derselbe Import erst anlegt, werden noch nicht gefunden; dafür ist ein zweiter Lauf nötig.
 - **Abgleich:** Verglichen wird mit aktiven Sätzen, alle Abgleichfelder müssen übereinstimmen, wie in `match_fields` angegeben. Ein Treffer wird geändert, kein Treffer angelegt, mehrere Treffer sind ein Fehler.
 - **Änderungen:** Geschrieben werden nur Felder, die das Skript liefert und die abweichen. Ein geliefertes `null` leert das Feld; soll der alte Wert bleiben, darf das Skript das Feld nicht liefern. Der Import löscht keine Sätze.
 - **Doppelte Sätze in der Datei:** Gleiche Sätze zählen einmal. Stimmen nur die Abgleichfelder überein und andere Werte nicht, ist das ein Fehler. Unterscheidet sich nur die Schreibweise in einem Feld mit `lower` oder `upper`, gilt der erste Satz.
@@ -102,7 +102,8 @@ Das Skript läuft deshalb in einem eigenen Prozess: Das Server-Binary startet si
 
 - `POST /import/{ID}?mode=check` für den Probelauf, `mode=run` für den Import, die Datei steht im Body. Gebundene Aktionen des Servers haben keine Parameter, deshalb eine eigene Route.
 - Die Größe ist begrenzt (Vorschlag: 20 MB). Ohne eigene Angabe gälte die Vorgabe von axum mit 2 MB.
-- Ein Button in der Liste und auf der Detailseite öffnet einen Dialog mit Dateiauswahl. Das Manifest der Liste kennt bisher keine eigenen Buttons mit Dialog und muss dafür erweitert werden.
+- Ein Button in der Liste und auf der Detailseite öffnet einen Dialog mit Dateiauswahl. In der Liste muss genau ein Satz markiert sein, im Entwurf fehlt der Button. Hat ein Satz einen offenen Entwurf, wird mit der gesicherten Fassung importiert.
+- Für die Zielentität gibt es eine Auswahlhilfe mit den Entitäten des Modells. Der Server erzeugt dafür die Festwertliste `JsonImportTarget`, gespeichert wird der Name der Entität.
 
 ### Einschalten
 

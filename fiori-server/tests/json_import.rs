@@ -356,6 +356,49 @@ async fn bad_rows_do_not_stop_the_others() {
     );
 }
 
+/// `lower` und `upper` gelten bei Verweisen fuer den Namen in der Datei.
+#[tokio::test]
+async fn references_can_ignore_case() {
+    let server = server().await;
+    let accounts = json!([
+        {"name": "Müller GmbH"}, {"name": "Zwilling"}, {"name": "ZWILLING"},
+    ]);
+    server.import("Account", "name", accounts).await;
+    let contacts = json!([
+        {"name": "Anna", "account_ID": "MÜLLER gmbh"},
+        {"name": "Bernd", "account_ID": "Zwilling"},
+        {"name": "Clara", "account_ID": "zwilling"},
+        {"name": "Dora", "account_ID": "Müller"},
+    ]);
+    let exact = server
+        .import("Contact", "name, account_ID", contacts.clone())
+        .await;
+    assert_eq!((exact.created, exact.failed), (1, 3), "{exact:?}");
+    for (fields, created) in [
+        ("name, lower(account_ID)", 1),
+        ("name, upper(account_ID)", 0),
+    ] {
+        let report = server.import("Contact", fields, contacts.clone()).await;
+        // Der genaue Treffer "Zwilling" geht vor, "zwilling" passt auf zwei Firmen.
+        assert_eq!((report.created, report.failed), (created, 2), "{report:?}");
+        assert_eq!(report.unchanged, 2 - created);
+        assert!(messages(&report)[0].contains("nicht eindeutig (2 Saetze)"));
+        assert!(messages(&report)[1].contains("kein Satz 'Müller'"));
+    }
+
+    // Auch ueber den Elternsatz und bei Codes aus Festwertlisten.
+    let tasks = json!([{"name": "Anruf", "contact_ID": "müller gmbh/ANNA"}]);
+    let report = server
+        .import("Task", "name, lower(contact_ID)", tasks)
+        .await;
+    assert_eq!((report.created, report.failed), (1, 0), "{report:?}");
+    let accounts = json!([{"name": "Neu", "status_ID": "ACTIVE"}]);
+    let report = server
+        .import("Account", "name, lower(status_ID)", accounts)
+        .await;
+    assert_eq!((report.created, report.failed), (1, 0), "{report:?}");
+}
+
 #[tokio::test]
 async fn references_must_be_unique() {
     let server = server().await;
@@ -523,7 +566,6 @@ async fn definitions_and_script_results_are_checked() {
         ("Account", "ID", "."),
         ("Account", "score", "."),
         ("Account", "lower(revenue)", "."),
-        ("Contact", "lower(account_ID)", "."),
         ("Account", "name", " "),
         ("Account", "name", "[.[]"),
         ("Account", "name", "env"),

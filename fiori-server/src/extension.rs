@@ -33,7 +33,8 @@ pub trait Extension: Send + Sync {
     }
 
     /// Beitrag zu `content` der Object Page der Hauptentitaet `entity`.
-    /// Erwartet das Format `{"body": {"sections": {...}}}`.
+    /// Erwartet das Format `{"body": {"sections": {...}}, "header": {"actions": {...}}}`,
+    /// beide Teile sind optional.
     fn object_page_content(&self, _entity: &str) -> Option<Value> {
         None
     }
@@ -48,6 +49,12 @@ pub trait Extension: Send + Sync {
     /// Zusaetzliche Spalten der Listen-Tabelle der Hauptentitaet `entity`.
     /// Liefert `{ "<Schluessel>": { "template": "...", "header": "...", "position": {...} } }`.
     fn list_columns(&self, _entity: &str) -> Option<Value> {
+        None
+    }
+
+    /// Zusaetzliche Buttons der Listen-Tabelle der Hauptentitaet `entity`, die ein eigenes
+    /// UI5-Modul aufrufen: `{ "<Schluessel>": { "press": "ns.Modul.funktion", "text": "..." } }`.
+    fn list_actions(&self, _entity: &str) -> Option<Value> {
         None
     }
 
@@ -280,24 +287,29 @@ pub fn ensure_actions_bound(
 
 /// Zusammengefuehrtes `content` der Object Page fuer `entity`, `None` ohne Beitraege.
 pub fn object_page_content(extensions: &[Arc<dyn Extension>], entity: &str) -> Option<Value> {
-    let mut sections = serde_json::Map::new();
-    for ext in extensions {
-        if let Some(body_sections) = ext
-            .object_page_content(entity)
-            .as_ref()
-            .and_then(|c| c.pointer("/body/sections"))
-            .and_then(|s| s.as_object())
-        {
-            for (k, v) in body_sections {
-                sections.insert(k.clone(), v.clone());
-            }
+    let contents: Vec<Value> = extensions
+        .iter()
+        .filter_map(|ext| ext.object_page_content(entity))
+        .collect();
+    let mut merged = serde_json::Map::new();
+    for (area, part) in [("body", "sections"), ("header", "actions")] {
+        let entries = merge(contents.iter().map(|content| content[area][part].clone()));
+        if let Some(entries) = entries {
+            merged.insert(area.into(), json!({ part: entries }));
         }
     }
-    if sections.is_empty() {
-        None
-    } else {
-        Some(json!({ "body": { "sections": sections } }))
+    (!merged.is_empty()).then_some(Value::Object(merged))
+}
+
+/// Vereinigt Objekte, spaetere Eintraege gewinnen. `None`, wenn nichts zusammenkommt.
+fn merge(values: impl Iterator<Item = Value>) -> Option<Value> {
+    let mut merged = serde_json::Map::new();
+    for value in values {
+        if let Value::Object(entries) = value {
+            merged.extend(entries);
+        }
     }
+    (!merged.is_empty()).then_some(Value::Object(merged))
 }
 
 /// Zusaetzliche View-Eintraege aller Erweiterungen fuer die ListReport von `entity`.
@@ -352,17 +364,10 @@ pub fn ui5_modules(extensions: &[Arc<dyn Extension>]) -> Vec<String> {
 /// Zusaetzliche Listenspalten aller Erweiterungen, als `columns`-Objekt der
 /// `@com.sap.vocabularies.UI.v1.LineItem`-Konfiguration.
 pub fn list_columns(extensions: &[Arc<dyn Extension>], entity: &str) -> Option<Value> {
-    let mut columns = serde_json::Map::new();
-    for ext in extensions {
-        if let Some(Value::Object(cols)) = ext.list_columns(entity) {
-            for (k, v) in cols {
-                columns.insert(k, v);
-            }
-        }
-    }
-    if columns.is_empty() {
-        None
-    } else {
-        Some(Value::Object(columns))
-    }
+    merge(extensions.iter().filter_map(|ext| ext.list_columns(entity)))
+}
+
+/// Zusaetzliche Buttons aller Erweiterungen, als `actions`-Objekt derselben Konfiguration.
+pub fn list_actions(extensions: &[Arc<dyn Extension>], entity: &str) -> Option<Value> {
+    merge(extensions.iter().filter_map(|ext| ext.list_actions(entity)))
 }

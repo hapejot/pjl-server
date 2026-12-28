@@ -23,7 +23,7 @@ use relational_core::ddl::{
     self, quote, DRAFT_ADMIN_COLUMN, DRAFT_ADMIN_TABLE, DRAFT_MESSAGES_COLUMN,
 };
 use relational_core::dialect::{Dialect, POSTGRES};
-use relational_core::sql::query::{order_by_clause, Translator};
+use relational_core::sql::query::Translator;
 use relational_core::sql::{paging_clause, placeholders};
 use serde_json::{json, Map, Value};
 use tokio_postgres::types::ToSql;
@@ -840,14 +840,14 @@ impl PostgresStore {
                 let mut sql = Translator::new(target, self.dialect())
                     .with_schema(&schema)
                     .filter_raw(raw, params)
-                    .shadow_drafts();
+                    .shadow_drafts()
+                    .order_by(nested);
                 if let Some(filter) = &nested.filter {
                     sql = sql.filter(filter);
                 }
                 let sql = sql.build()?;
-                let order_by = order_by_clause(target, self.dialect(), nested)?;
                 let mut found = self
-                    .query_records(conn, target, sql.text, sql.params, order_by, "")
+                    .query_records(conn, target, sql.text, sql.params, sql.order_by, "")
                     .await?;
                 let totals = data_store::query::apply_paging_per_parent(&mut found, fk, nested);
                 if !nested.expand.is_empty() {
@@ -1067,7 +1067,8 @@ impl DataStore for PostgresStore {
         // ausdruecklichen Filter auf aktive Saetze (siehe Translator).
         let mut sql = Translator::new(set, self.dialect())
             .with_schema(&schema)
-            .shadow_drafts();
+            .shadow_drafts()
+            .order_by(query);
         let columns = data_store::query::select_columns(set, query)?;
         for column in columns.iter() {
             sql = sql.select(column);
@@ -1102,7 +1103,7 @@ impl DataStore for PostgresStore {
                 set,
                 sql.text,
                 sql.params,
-                order_by_clause(set, self.dialect(), query)?,
+                sql.order_by,
                 &paging_clause(self.dialect(), query),
             )
             .await?;

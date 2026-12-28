@@ -47,7 +47,7 @@ Enthält eine Datei Daten für mehrere Entitäten, wird je Entität ein eigener 
 | `lower(name)` | beide Seiten in Kleinbuchstaben |
 | `upper(name)` | beide Seiten in Großbuchstaben |
 
-Die Funktionen gelten nur für den Vergleich, gespeichert wird der Wert aus der Datei unverändert. Mit `lower(name)` gelten `Muster GmbH` und `muster gmbh` als dieselbe Firma. Unbekannte Funktionen werden beim Sichern abgelehnt; weitere lassen sich später ergänzen. Erlaubt sind die Funktionen nur auf Textfeldern.
+Die Funktionen gelten nur für den Vergleich. Mit `lower(name)` gelten `Muster GmbH` und `muster gmbh` als dieselbe Firma. Ein neuer Satz bekommt die Schreibweise aus der Datei, bei einem vorhandenen bleibt die gespeicherte. Unbekannte Funktionen werden beim Sichern abgelehnt; weitere lassen sich später ergänzen. Erlaubt sind die Funktionen nur auf Textfeldern.
 
 ### Skript
 
@@ -72,12 +72,12 @@ Das Skript erhält die hochgeladene Datei und liefert eine Liste von Sätzen der
 
 ### Regeln beim Import
 
-- **Werte:** Leerzeichen am Anfang und Ende von Texten entfallen. Zahlen werden in Textfeldern zu Text. Unbekannte Felder sind ein Fehler, damit Tippfehler auffallen.
-- **Verweise:** `..._ID` darf eine GUID oder den Namen des Zielsatzes enthalten. Gesucht wird zuerst der ganze Text als Name, danach als Pfad „Elternsatz/Name“. Kein oder mehrere Treffer sind ein Fehler.
+- **Werte:** Leerzeichen am Anfang und Ende von Texten entfallen, leere Texte gelten als `null`. Zahlen werden in Textfeldern zu Text. Dezimalzahlen als Text brauchen einen Punkt, Datumswerte das Format `JJJJ-MM-TT`, Zeitpunkte eine Zeitzone. Unbekannte Felder sind ein Fehler, damit Tippfehler auffallen.
+- **Verweise:** `..._ID` darf eine GUID oder den Namen des Zielsatzes enthalten. Gesucht wird zuerst der ganze Text als Name, danach als Pfad „Elternsatz/Name“. Kein oder mehrere Treffer sind ein Fehler. Bei Festwertlisten gilt auch der Code. Sätze, die derselbe Import erst anlegt, werden noch nicht gefunden; dafür ist ein zweiter Lauf nötig.
 - **Abgleich:** Verglichen wird mit aktiven Sätzen, alle Abgleichfelder müssen übereinstimmen, wie in `match_fields` angegeben. Ein Treffer wird geändert, kein Treffer angelegt, mehrere Treffer sind ein Fehler.
-- **Änderungen:** Geschrieben werden nur Felder, die das Skript liefert und die abweichen. Der Import löscht keine Sätze.
+- **Änderungen:** Geschrieben werden nur Felder, die das Skript liefert und die abweichen. Ein geliefertes `null` leert das Feld; soll der alte Wert bleiben, darf das Skript das Feld nicht liefern. Der Import löscht keine Sätze.
 - **Doppelte Sätze in der Datei:** Gleiche Sätze zählen einmal. Stimmen nur die Abgleichfelder überein und andere Werte nicht, ist das ein Fehler. Unterscheidet sich nur die Schreibweise in einem Feld mit `lower` oder `upper`, gilt der erste Satz.
-- **Entwürfe:** Hat ein Satz einen offenen Entwurf, wird er nicht geändert, sondern gemeldet. Das entspricht den Skript-Aktionen.
+- **Entwürfe:** Hat ein Satz oder sein übergeordneter Satz einen offenen Entwurf, wird er nicht geändert, sondern gemeldet. Das entspricht den Skript-Aktionen.
 
 Der Import nutzt den normalen Schreibweg. Audit-Felder werden gesetzt, Smalltalk- und Rhai-Skripte der Zielentität laufen mit.
 

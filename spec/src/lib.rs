@@ -34,6 +34,8 @@ pub mod entity_spec;
 pub mod package;
 /// Beziehungen zwischen Entitaeten.
 pub mod relationship;
+/// Rollen: Rechte je Entitaet mit Stufen.
+pub mod role;
 pub mod json_import;
 pub mod system_user;
 pub mod value_list;
@@ -49,4 +51,5 @@ pub use entity_spec::{
 };
 pub use package::Package;
 pub use relationship::{Condition, ConditionalRef, Relationship, Side, ValueListSource};
+pub use role::{Grant, Level, Role};
 pub use value_list::{ValueEntry, ValueList};

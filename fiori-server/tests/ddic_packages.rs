@@ -233,3 +233,37 @@ fn zip_source_loads_packages_relative_to_dictionary() {
     let ddic: spec::data_dictionary::DataDictionary = serde_json::from_value(value).unwrap();
     assert!(ddic.entities().iter().any(|e| e.name() == "Order"));
 }
+
+/// Der Designer kennt keine Rollen, behaelt sie beim Sichern aber unveraendert.
+#[tokio::test]
+async fn roles_belong_to_the_main_file_and_survive_the_designer() {
+    let (_guard, dir) = fixture();
+    let main = dir.path().join("ddic.json");
+    let roles = json!([{"name": "sales", "label": "Vertrieb", "grants": [
+        {"entity": "Order", "read": "all", "update": "own"}]}]);
+    let mut root = read(&main);
+    root["roles"] = roles.clone();
+    write(&main, &root);
+
+    let store = DdicStore::open(&main).unwrap();
+    let list = store
+        .get_collection("ValueListSet", &ODataQuery::new())
+        .await
+        .unwrap()
+        .remove(0);
+    let key = EntityKey::new_active(list.id().to_string());
+    store
+        .patch_entity("ValueListSet", &key, &json!({"package": "two"}))
+        .await
+        .unwrap();
+    assert!(read(&dir.path().join("packages/two.json"))["value_lists"].is_array());
+    assert_eq!(read(&main)["roles"], roles);
+    assert_eq!(ddic_file::load(&main).unwrap().roles().len(), 1);
+
+    let package = dir.path().join("packages/two.json");
+    let mut two = read(&package);
+    two["roles"] = roles;
+    write(&package, &two);
+    let error = ddic_file::load(&main).unwrap_err();
+    assert!(error.to_string().contains("roles gehoeren"), "{error:#}");
+}

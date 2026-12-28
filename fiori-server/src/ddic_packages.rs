@@ -78,8 +78,10 @@ pub fn load(repo: &dyn FileRepository, path: &str) -> Result<(Value, Option<Layo
             "'{file_path}': verschachtelte Paketreferenzen werden nicht unterstuetzt"
         );
         ensure!(
-            array(&file, "apps")?.is_empty() && array(&file, "packages")?.is_empty(),
-            "'{file_path}': apps und packages gehoeren in das Hauptdictionary"
+            ["apps", "packages", "roles"]
+                .iter()
+                .all(|key| file.get(key).is_none_or(|list| *list == json!([]))),
+            "'{file_path}': apps, packages und roles gehoeren in das Hauptdictionary"
         );
         for group in GROUPS {
             let mut rows = array(&file, group)?.to_vec();

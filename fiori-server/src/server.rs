@@ -84,6 +84,12 @@ pub async fn run_with(
                 .context("cannot locate the server binary for JQ scripts")?,
         )));
     }
+    if !config.designer {
+        base.validate_roles(|entity, action| {
+            crate::extension::find_action(&extensions, &entity.setname(), action).is_some()
+        })
+        .map_err(|e| anyhow::anyhow!("ungueltige Rolle: {e}"))?;
+    }
     let mut designer_store = None;
     let (inner, sqlite) = if config.designer {
         // Designer: Metamodell als Basis, Daten aus `ddic.json` (nur Dateisystem).

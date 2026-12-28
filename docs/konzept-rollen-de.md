@@ -1,6 +1,6 @@
 # Konzept: Rollen und Rechte
 
-Status: Grundzüge abgestimmt, Umsetzung begonnen. Offen ist der Aufbau der Organisation (siehe Offene Fragen).
+Status: abgestimmt, Umsetzung begonnen.
 
 ## Ziel
 
@@ -87,7 +87,7 @@ Keine Stufe darf höher sein als die für Lesen. Wer alle Firmen ändern soll, m
 
 ### Organisation
 
-Die Stufe `org` braucht eine Organisationsstruktur, die es heute nicht gibt. Vorschlag:
+Die Stufe `org` braucht eine Organisationsstruktur, die es heute nicht gibt:
 
 - Eine neue Entität `SystemOrgUnit` mit Name und übergeordneter Einheit bildet einen Baum.
 - Jeder Benutzer gehört zu höchstens einer Einheit. Zuordnung und Baum pflegt der Administrator als Laufzeitdaten.
@@ -192,17 +192,10 @@ Die Zuordnung ist eine neue Entität `SystemUserRole` als Komposition unter `Sys
 
 Nach Schritt 4 ist der Schutz vollständig. Vorher gehört der Schalter nicht in den Betrieb.
 
-## Offene Fragen
-
-Alle betreffen die Organisation und werden vor Schritt 2 gebraucht:
-
-1. **Untergeordnete Einheiten:** Zählen sie zur eigenen Organisation? Vorschlag: ja, übergeordnete und benachbarte nicht.
-2. **Mehrere Einheiten je Benutzer?** Vorschlag: nein, genau eine.
-3. **Abteilungswechsel:** Gehen die Sätze mit dem Benutzer mit? Vorschlag: ja. Die Alternative wäre, die Einheit an jedem Satz zu speichern; dann bliebe er in der alten Abteilung, bis ihn jemand umhängt.
-
 ## Entschieden
 
 1. **Rollen stehen im Modell**, die Zuordnung zu Benutzern sind Laufzeitdaten.
 2. **Rechte gelten für ganze Sätze**, in den Stufen keine, eigene, eigene Organisation, alle. Das gilt für Lesen, Anlegen, Ändern und Löschen gleich.
 3. **Keine Ausnahme für Namen:** Was nicht gelesen werden darf, erscheint auch nicht als Titel einer Verknüpfung.
 4. **Gruppen aus der Anmeldung** werden vorerst nicht übernommen.
+5. **Organisation:** ein Baum aus Einheiten, untergeordnete zählen mit. Jeder Benutzer gehört zu höchstens einer Einheit. Seine Sätze gehen bei einem Wechsel mit.

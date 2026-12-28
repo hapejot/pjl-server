@@ -11,6 +11,7 @@ use crate::entity_spec::{
     ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, RowState,
     ValueListFilter,
 };
+use crate::role::Role;
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{
     AtomValueList, EntitySpec, FieldSpec, ListColumn, ListView, Relationship, app::App,
@@ -42,6 +43,9 @@ pub struct DataDictionary {
     /// Verwendungen der Komponenten in Entitaeten. Werden beim Laden expandiert.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     component_uses: Vec<crate::component::ComponentUse>,
+    /// Rollen, siehe [`crate::role`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    roles: Vec<Role>,
     #[serde(skip)]
     active: HashMap<String, EntitySpec>,
     /// Atome mit Festwertliste, die `apply_value_list_lookups` in Lookups umgewandelt hat.
@@ -925,6 +929,7 @@ impl DataDictionary {
             value_lists: Vec::new(),
             components: Vec::new(),
             component_uses: Vec::new(),
+            roles: Vec::new(),
             active: HashMap::new(),
             converted_value_fields: Vec::new(),
         }
@@ -943,6 +948,7 @@ impl DataDictionary {
             value_lists: Vec::new(),
             components: Vec::new(),
             component_uses: Vec::new(),
+            roles: Vec::new(),
             active: HashMap::new(),
             converted_value_fields: Vec::new(),
         }
@@ -966,6 +972,19 @@ impl DataDictionary {
     /// Alle Verwendungen von Komponenten in Entitaeten (vor der Expansion).
     pub fn component_uses(&self) -> &[crate::component::ComponentUse] {
         &self.component_uses
+    }
+
+    /// Alle Rollen des Modells, ohne die eingebaute Rolle `admin`.
+    pub fn roles(&self) -> &[Role] {
+        &self.roles
+    }
+
+    /// Prueft die Rollen, siehe [`crate::role::validate`].
+    pub fn validate_roles(
+        &self,
+        has_action: impl Fn(&EntitySpec, &str) -> bool,
+    ) -> Result<(), String> {
+        crate::role::validate(self, has_action)
     }
 
     /// Erzeugt aus den Komponenten-Verwendungen Felder, Nebenwirkungen und ausgeblendete

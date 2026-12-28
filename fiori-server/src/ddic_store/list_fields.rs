@@ -7,6 +7,9 @@
 //!
 //! In `ddic.json` steht das unveraendert in `list_views`, `selection_fields` und
 //! `filter_defaults`. Die Zeilen folgen den Feldern: [`sync`] zieht sie nach jeder Aenderung nach.
+//!
+//! Felder verknuepfter Entitaeten ergaenzt der Benutzer als eigene Zeilen mit einem Pfad
+//! (`account/city`), siehe [`super::paths`]. Nur diese Zeilen lassen sich anlegen und loeschen.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,7 +17,8 @@ use data_store::{DataRecord, StoreError};
 use serde_json::{Map, Value, json};
 use spec::ListView;
 
-use super::members::{NO_VALUE_LIST, by_id, values};
+use super::members::{NO_VALUE_LIST, values};
+use super::paths::Model;
 use super::{BuildContext, Sets, id_for, items, put, rec, text};
 
 pub(super) const FIELDS: &str = "EntityListFieldSet";
@@ -31,6 +35,12 @@ const SETTINGS: [&str; 5] = [
 /// Beschriftung einer Zeile, deren Feld die Entitaet nicht (mehr) kennt.
 const UNKNOWN_FIELD: &str = "(unbekanntes Feld)";
 
+/// Vom Benutzer angelegte Zeile (`Edm.Boolean`), nur sie ist loeschbar.
+const OWN_ROW: &str = "own_row";
+/// `Common.FieldControl` des Pfads: 7 = Pflichtfeld, 1 = schreibgeschuetzt.
+const FIELD_CONTROL: &str = "field_control";
+const PATH_IDS: &str = "path_ids";
+
 /// Eine Zeile, die es laut Modell geben soll.
 struct Source {
     entity: String,
@@ -41,63 +51,21 @@ struct Source {
     value_list: String,
 }
 
-fn sources(sets: &Sets) -> Vec<Source> {
-    let lists = by_id(&values(sets, "ValueListSet"), "name");
-    let component_entities = by_id(&values(sets, "ComponentUseSet"), "entity_ID");
-    // Zeilen je Entitaet: Felder, Komponentenfelder, Verknuepfungen, Audit-Felder.
-    let mut out: Vec<Source> = Vec::new();
-    let mut add = |entity: &str, origin: String, name: &str, label: &str, list: Option<&String>| {
-        out.push(Source {
-            entity: entity.to_string(),
-            id: id_for(FIELDS, &format!("{entity}/{origin}")),
-            name: name.to_string(),
-            label: label.to_string(),
-            value_list: list.map_or(NO_VALUE_LIST, String::as_str).to_string(),
-        });
-    };
-    for field in values(sets, "FieldSet") {
-        let (Some(entity), Some(id)) = (text(&field, "entity_ID"), text(&field, "ID")) else {
-            continue;
-        };
-        let name = text(&field, "name").unwrap_or_default();
-        let list = text(&field, "value_list_ID").and_then(|id| lists.get(id));
-        let label = text(&field, "label").unwrap_or(name);
-        add(entity, format!("field:{id}"), name, label, list);
-    }
-    for role in values(sets, "ComponentUseRoleSet") {
-        let (Some(entity), Some(id)) = (
-            text(&role, "component_use_ID").and_then(|id| component_entities.get(id)),
-            text(&role, "ID"),
-        ) else {
-            continue;
-        };
-        let name = text(&role, "field").unwrap_or_default();
-        let label = text(&role, "label")
-            .or_else(|| text(&role, "role"))
-            .unwrap_or(name);
-        add(entity, format!("role:{id}"), name, label, None);
-    }
-    for relation in values(sets, "RelationSet") {
-        let (Some(entity), Some(id)) = (text(&relation, "many_ID"), text(&relation, "ID")) else {
-            continue;
-        };
-        let name = text(&relation, "target_field").unwrap_or_default();
-        let label = text(&relation, "many_label").unwrap_or(name);
-        add(entity, format!("relation:{id}"), name, label, None);
-    }
-    for entity in values(sets, "EntitySet") {
-        if entity.get("audited").and_then(Value::as_bool) == Some(false) {
-            continue;
-        }
-        let Some(id) = text(&entity, "ID") else {
-            continue;
-        };
-        for field in spec::system_user::audit_fields() {
-            let origin = format!("audit:{}", field.name());
-            add(id, origin, field.name(), field.label(), None);
-        }
-    }
-    out
+fn sources(model: &Model) -> Vec<Source> {
+    model
+        .rows()
+        .map(|member| Source {
+            entity: member.entity.clone(),
+            id: id_for(FIELDS, &format!("{}/{}", member.entity, member.origin)),
+            name: member.name.clone(),
+            label: member.label.clone(),
+            value_list: member.value_list.clone(),
+        })
+        .collect()
+}
+
+fn is_path(name: &str) -> bool {
+    name.contains('/')
 }
 
 /// ID einer Zeile, zu deren Namen es kein Feld gibt.
@@ -138,6 +106,7 @@ fn store(sets: &mut Sets, set: &str, rows: &[Value]) -> Result<(), StoreError> {
 /// Angaben, geloeschte verlieren sie. Die Reihenfolge vorhandener Zeilen bleibt bestehen, damit
 /// die Tabelle beim Bearbeiten nicht springt.
 pub(super) fn sync(sets: &mut Sets) -> Result<(), StoreError> {
+    let model = Model::new(sets);
     let mut rows = values(sets, FIELDS);
     let entities: HashSet<String> = values(sets, "EntitySet")
         .iter()
@@ -152,7 +121,7 @@ pub(super) fn sync(sets: &mut Sets) -> Result<(), StoreError> {
     let mut current: HashSet<String> = HashSet::new();
     let mut names: HashSet<(String, String)> = HashSet::new();
     let mut renamed: HashMap<(String, String), String> = HashMap::new();
-    for source in sources(sets) {
+    for source in sources(&model) {
         if !entities.contains(&source.entity) {
             continue;
         }
@@ -189,18 +158,25 @@ pub(super) fn sync(sets: &mut Sets) -> Result<(), StoreError> {
         row["field"] = json!(source.name);
         row["label"] = json!(source.label);
         row["value_list"] = json!(source.value_list);
+        row[OWN_ROW] = json!(false);
+        row[FIELD_CONTROL] = json!(1);
         current.insert(source.id);
     }
 
     let mut removed: HashSet<(String, String)> = HashSet::new();
-    rows.retain(|row| {
-        let (Some(id), Some(entity), Some(name)) =
-            (text(row, "ID"), text(row, "entity_ID"), text(row, "field"))
-        else {
+    rows.retain_mut(|row| {
+        let (Some(id), Some(entity)) = (text(row, "ID"), text(row, "entity_ID")) else {
             return false;
         };
         if current.contains(id) {
             return true;
+        }
+        let Some(name) = text(row, "field") else {
+            // Neue Zeile, deren Pfad noch fehlt.
+            return is_own(row) && entities.contains(entity);
+        };
+        if is_path(name) {
+            return entities.contains(entity) && follow_path(&model, row);
         }
         let key = (entity.to_string(), name.to_string());
         if id == unknown_id(entity, name) {
@@ -211,35 +187,83 @@ pub(super) fn sync(sets: &mut Sets) -> Result<(), StoreError> {
         }
         false
     });
+    for row in &mut rows {
+        let name = text(row, "field").unwrap_or_default();
+        if !current.contains(text(row, "ID").unwrap_or_default()) {
+            let label = if name.is_empty() {
+                String::new()
+            } else {
+                text(row, "entity_ID")
+                    .filter(|_| is_path(name))
+                    .and_then(|entity| model.label(entity, name))
+                    .unwrap_or_else(|| UNKNOWN_FIELD.into())
+            };
+            let control = if name.is_empty() || is_path(name) {
+                7
+            } else {
+                1
+            };
+            row["label"] = json!(label);
+            row["value_list"] = json!(NO_VALUE_LIST);
+            row[OWN_ROW] = json!(true);
+            row[FIELD_CONTROL] = json!(control);
+        }
+    }
     store(sets, FIELDS, &rows)?;
 
-    if !renamed.is_empty() || !removed.is_empty() {
-        let mut columns = values(sets, VIEW_COLUMNS);
-        columns.retain_mut(|column| {
-            let (Some(entity), Some(name)) = (text(column, "entity_ID"), text(column, "field"))
-            else {
-                return true;
-            };
-            let key = (entity.to_string(), name.to_string());
-            if let Some(new) = renamed.get(&key) {
-                column["field"] = json!(new);
-            }
-            !removed.contains(&key)
-        });
-        store(sets, VIEW_COLUMNS, &columns)?;
+    let mut columns = values(sets, VIEW_COLUMNS);
+    columns.retain_mut(|column| {
+        let (Some(entity), Some(name)) = (text(column, "entity_ID"), text(column, "field")) else {
+            return true;
+        };
+        if is_path(name) {
+            return follow_path(&model, column);
+        }
+        let key = (entity.to_string(), name.to_string());
+        if let Some(new) = renamed.get(&key) {
+            column["field"] = json!(new);
+        }
+        !removed.contains(&key)
+    });
+    store(sets, VIEW_COLUMNS, &columns)
+}
+
+fn is_own(row: &Value) -> bool {
+    row.get(OWN_ROW).and_then(Value::as_bool) == Some(true)
+}
+
+/// Pfad einer Zeile an Umbenennungen angleichen. `false`: ein Teil des Pfads ist geloescht.
+fn follow_path(model: &Model, row: &mut Value) -> bool {
+    let (Some(entity), Some(path)) = (text(row, "entity_ID"), text(row, "field")) else {
+        return true;
+    };
+    let path = match text(row, PATH_IDS) {
+        Some(ids) => match model.renamed(ids, path) {
+            Some(path) => path,
+            None => return false,
+        },
+        None => path.to_string(),
+    };
+    // Ein gerade geleerter Name laesst sich nicht aufloesen: dann die alten IDs behalten.
+    let ids = model.ids(entity, &path);
+    if text(row, PATH_IDS).is_none() || model.label(entity, &path).is_some() {
+        row[PATH_IDS] = json!(ids);
     }
-    Ok(())
+    row["field"] = json!(path);
+    true
 }
 
 /// Positionen lueckenlos ab 1 vergeben und die Zeilen danach ordnen: Spalten, dann reine
 /// Filter, dann der Rest in Modellreihenfolge.
 pub(super) fn arrange(sets: &mut Sets) -> Result<(), StoreError> {
-    let model: HashMap<String, usize> = sources(sets)
+    let model: HashMap<String, usize> = sources(&Model::new(sets))
         .into_iter()
         .enumerate()
         .map(|(i, source)| (source.id, i))
         .collect();
     let mut rows = values(sets, FIELDS);
+    // Eigene Zeilen ohne Pfad oder ohne Angaben stehen nicht in `ddic.json`.
+    rows.retain(|row| !is_own(row) || (text(row, "field").is_some() && has_settings(row)));
     for key in ["column_pos", "filter_pos"] {
         renumber(&mut rows, key, |row| {
             text(row, "entity_ID").map(str::to_string)
@@ -342,6 +366,60 @@ fn make_room(
     }
 }
 
+/// Neue Zeilen in [`FIELDS`] legt nur der Benutzer an.
+pub(super) fn prepare_create(record: &mut Map<String, Value>) {
+    record.insert(OWN_ROW.into(), json!(true));
+    record.insert(FIELD_CONTROL.into(), json!(7));
+}
+
+/// Eingegebenen Feldnamen oder Pfad der Zeile `i` pruefen.
+fn check_field(model: &Model, set: &str, rows: &mut [Value], i: usize) -> Result<(), StoreError> {
+    let entity = text(&rows[i], "entity_ID").unwrap_or_default().to_string();
+    let name = text(&rows[i], "field")
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    rows[i][PATH_IDS] = Value::Null;
+    rows[i]["field"] = json!(name);
+    if set == FIELDS && !is_own(&rows[i]) {
+        return Err(StoreError::Conflict(
+            "Der Name gehoert zu einem Feld der Entitaet und laesst sich hier nicht aendern".into(),
+        ));
+    }
+    let Some(name) = name else {
+        return Ok(());
+    };
+    if is_path(&name) {
+        model.check(&entity, &name).map_err(StoreError::Conflict)?;
+    } else if set == FIELDS {
+        return Err(StoreError::Conflict(format!(
+            "'{name}' ist kein Pfad. Eigene Felder haben schon eine Zeile, hier geht es um \
+             Felder verknuepfter Entitaeten, z. B. account/city"
+        )));
+    }
+    if set == FIELDS {
+        let of_entity = |row: &Value| text(row, "entity_ID") == Some(entity.as_str());
+        if rows
+            .iter()
+            .enumerate()
+            .any(|(j, row)| j != i && of_entity(row) && text(row, "field") == Some(&name))
+        {
+            return Err(StoreError::Conflict(format!(
+                "Fuer '{name}' gibt es schon eine Zeile"
+            )));
+        }
+        // Wer einen Pfad ergaenzt, will ihn sehen: Spalte ans Ende.
+        if !has_settings(&rows[i]) {
+            let last = rows
+                .iter()
+                .filter(|row| of_entity(row))
+                .filter_map(|row| position(row, "column_pos"))
+                .max();
+            rows[i]["column_pos"] = json!(last.unwrap_or(0) + 1);
+        }
+    }
+    Ok(())
+}
+
 /// Nach dem Schreiben der Zeile `id`: Eingaben pruefen und Positionen freimachen.
 pub(super) fn after_write(
     sets: &mut Sets,
@@ -361,7 +439,13 @@ pub(super) fn after_write(
     if let Some(row) = rows[i].as_object_mut() {
         normalize(row, keys)?;
     }
+    let model = Model::new(sets);
+    if changed.contains_key("field") {
+        check_field(&model, set, &mut rows, i)?;
+    }
     let row = rows[i].clone();
+    let name = text(&row, "field").unwrap_or_default();
+    let entity = text(&row, "entity_ID").unwrap_or_default();
     if set == VIEW_COLUMNS {
         if text(&row, "view") == Some(ListView::DEFAULT) {
             return Err(StoreError::Conflict(format!(
@@ -369,7 +453,16 @@ pub(super) fn after_write(
                 ListView::DEFAULT
             )));
         }
-    } else if changed.contains_key("filter_pos") && is_set(&row, "filter_pos") {
+    } else if ["filter_pos", "field"]
+        .iter()
+        .any(|key| changed.contains_key(*key))
+        && is_set(&row, "filter_pos")
+    {
+        if model.through_collection(entity, name) {
+            return Err(StoreError::Conflict(format!(
+                "'{name}' fuehrt ueber eine Sammlung und kann kein Filter sein"
+            )));
+        }
         let measure = values(sets, "FieldSet").iter().any(|field| {
             text(field, "entity_ID") == text(&row, "entity_ID")
                 && text(field, "name") == text(&row, "field")
@@ -383,12 +476,12 @@ pub(super) fn after_write(
         }
     }
     if changed.contains_key("filter_default") && is_set(&row, "filter_default") {
-        let name = text(&row, "field").unwrap_or_default();
         let relation = values(sets, "RelationSet").iter().any(|relation| {
             text(relation, "many_ID") == text(&row, "entity_ID")
                 && text(relation, "target_field") == Some(name)
         });
         if relation
+            || is_path(name)
             || spec::system_user::audit_fields()
                 .iter()
                 .any(|f| f.name() == name)
@@ -410,7 +503,23 @@ pub(super) fn after_write(
             }
         });
     }
+    if set == FIELDS && changed.contains_key("field") {
+        place_behind_used(&mut rows, id);
+    }
     store(sets, set, &rows)
+}
+
+/// Neue Pfadzeile hinter die Zeilen mit Position setzen, sonst stuende sie am Tabellenende.
+fn place_behind_used(rows: &mut Vec<Value>, id: &str) {
+    let Some(i) = rows.iter().position(|row| text(row, "ID") == Some(id)) else {
+        return;
+    };
+    let row = rows.remove(i);
+    let last = rows.iter().rposition(|other| {
+        text(other, "entity_ID") == text(&row, "entity_ID")
+            && (is_set(other, "column_pos") || is_set(other, "filter_pos"))
+    });
+    rows.insert(last.map_or(i, |last| last + 1), row);
 }
 
 // ---------------------------------------------------------------------------
@@ -504,6 +613,8 @@ pub(super) fn project(base: &Value, sets: &mut Sets) -> Result<(), StoreError> {
     }
     store(sets, FIELDS, &rows)?;
     sets.insert(VIEW_COLUMNS.into(), columns);
+    // Beschriftung und Herkunft der Pfade eintragen.
+    sync(sets)?;
     arrange(sets)
 }
 

@@ -27,6 +27,7 @@ use crate::ddic_file;
 
 mod list_fields;
 mod members;
+mod paths;
 
 /// Sets, die in `ddic.json` persistiert werden. Alle anderen Sets bleiben im Speicher.
 const PERSISTED: [&str; 25] = [
@@ -199,8 +200,8 @@ impl DdicStore {
 /// Berechnete Felder der Wertehilfen nach jeder Aenderung nachfuehren.
 fn link_value_helps(sets: &mut Sets) -> Result<(), StoreError> {
     members::link_value_lists(sets)?;
-    members::link_owners(sets)?;
-    list_fields::sync(sets)
+    list_fields::sync(sets)?;
+    members::link_owners(sets)
 }
 
 /// Vor dem Speichern: leere Navigationsnamen vergeben und Listenpositionen ordnen.
@@ -1797,6 +1798,9 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
         .validate_list_views()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Listenansichten: {e}")))?;
     dictionary
+        .validate_filter_paths()
+        .map_err(|e| StoreError::Conflict(format!("ungueltige Filterfelder: {e}")))?;
+    dictionary
         .validate_primary_keys()
         .map_err(|e| StoreError::Conflict(format!("ungueltiger Primaerschluessel: {e}")))?;
     dictionary
@@ -1820,12 +1824,12 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
 
 /// Schluessel fuer die Eindeutigkeit innerhalb eines Sets.
 fn unique_key(set: &str, v: &Value) -> Option<String> {
-    if set == "EntitySeedSet" {
+    // Doppelte Listenzeilen prueft `list_fields`, auch beim Aendern.
+    if set == "EntitySeedSet" || set == list_fields::FIELDS {
         return None;
     }
     let parent_key = match set {
         "ComponentUseSet"
-        | list_fields::FIELDS
         | list_fields::VIEW_COLUMNS
         | "EntityFacetSet"
         | "EntityHiddenFieldSet"
@@ -1851,7 +1855,7 @@ fn unique_key(set: &str, v: &Value) -> Option<String> {
                     text(v, "field")?
                 ));
             }
-            list_fields::FIELDS | "EntityHiddenFieldSet" => text(v, "field")?,
+            "EntityHiddenFieldSet" => text(v, "field")?,
             "EntityFacetSet" | "EntityHiddenFacetSet" => text(v, "facet")?,
             "EntityUiSectionSet" | "EntityUiListColumnSet" | "EntityUiListTemplateSet" => {
                 text(v, "key")?
@@ -1995,11 +1999,6 @@ impl DataStore for DdicStore {
 
     async fn create_entity(&self, set: &str, data: &Value) -> Result<DataRecord, StoreError> {
         info!("designer create entity: {}", set);
-        if set == list_fields::FIELDS {
-            return Err(StoreError::Conflict(
-                "Die Zeilen der Liste ergeben sich aus den Feldern der Entitaet".into(),
-            ));
-        }
         let mut v = data.clone();
         let obj = v
             .as_object_mut()
@@ -2009,6 +2008,9 @@ impl DataStore for DdicStore {
         }
         if set == "FieldSet" {
             FieldSet::prepare_write(obj)?;
+        }
+        if set == list_fields::FIELDS {
+            list_fields::prepare_create(obj);
         }
         if set == "EntitySeedSet" {
             obj.entry("name").or_insert(json!("Seed"));
@@ -2051,7 +2053,8 @@ impl DataStore for DdicStore {
             if let Some(changed) = new_value.as_object() {
                 list_fields::after_write(sets, set, &new.id().to_string(), changed)?;
             }
-            Ok(new)
+            let stored = sets[set].iter().find(|r| r.id() == new.id()).cloned();
+            Ok(stored.unwrap_or(new))
         })
     }
 

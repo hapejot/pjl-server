@@ -5,7 +5,9 @@
 //! | `usage` | Inhalt |
 //! |---|---|
 //! | `text` | eigene Textfelder ohne Festwertliste (Titelfeld, Einheitenfeld) |
-//! | `column` | Felder und einwertige Verknuepfungen (Spalten weiterer Ansichten) |
+//! | `column` | Felder und einwertige Verknuepfungen (Anker eigener Listenspalten) |
+//! | `path` | Felder direkt verknuepfter Entitaeten als Pfad (`account/city`) |
+//! | `view_column` | `column` und `path` |
 //! | `field` | wie `column`, mit Audit-Feldern (Abschnitte, ausgeblendete Felder) |
 //! | `facet` | Listen-Navigationen, Langtexte, `General` und `Default` |
 //! | `property` | OData-Properties, bei Verknuepfungen also der Fremdschluessel |
@@ -20,7 +22,7 @@ use spec::data_dictionary::CODE_FK_SUFFIX;
 use spec::entity_spec::ID_SUFFIX;
 use uuid::Uuid;
 
-use super::{Sets, id_for, original, text, value_of};
+use super::{Sets, id_for, list_fields, original, paths, text, value_of};
 
 pub(super) const SET: &str = "EntityMemberSet";
 
@@ -101,7 +103,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
             continue;
         };
         let label = text(&field, "label").unwrap_or(name);
-        let mut usages = vec!["column", "field"];
+        let mut usages = vec!["column", "view_column", "field"];
         // Ein Feld mit Festwertliste wird zur Laufzeit eine Verknuepfung.
         let list = text(&field, "value_list_ID");
         if list.is_none() {
@@ -132,7 +134,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         let label = text(&role, "label")
             .or_else(|| text(&role, "role"))
             .unwrap_or(name);
-        let usages = ["column", "field", "property"];
+        let usages = ["column", "view_column", "field", "property"];
         members.add(entity, &usages, name, label)?;
     }
 
@@ -147,9 +149,18 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         }
         if let Some(name) = text(&relation, "target_field") {
             let label = text(&relation, "many_label").unwrap_or(name);
-            members.add(many, &["column", "field"], name, label)?;
+            members.add(many, &["column", "view_column", "field"], name, label)?;
             members.add(many, &["property"], &foreign_key(name, own_key(one)), label)?;
         }
+    }
+
+    for choice in paths::Model::new(sets).choices() {
+        members.add(
+            &choice.entity,
+            &["path", "view_column"],
+            &choice.path,
+            &choice.label,
+        )?;
     }
 
     for entity in &entities {
@@ -190,7 +201,12 @@ pub(super) fn link_owners(sets: &mut Sets) -> Result<(), StoreError> {
     for (set, key) in [("FieldSet", "ID"), ("ValueHelpFilterSet", "field_ID")] {
         link(sets, set, "target_entity", key, &field_targets, NO_ENTITY)?;
     }
-    for set in ["EntityFacetSet", "EntityUiListColumnSet"] {
+    for set in [
+        "EntityFacetSet",
+        "EntityUiListColumnSet",
+        list_fields::FIELDS,
+        list_fields::VIEW_COLUMNS,
+    ] {
         link(sets, set, "owner", "entity_ID", &entity_names, NO_ENTITY)?;
     }
     let nil = Uuid::nil().to_string();

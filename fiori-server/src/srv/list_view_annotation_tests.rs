@@ -445,6 +445,57 @@ fn column_priority_becomes_importance_and_width_goes_to_config() {
     );
 }
 
+/// Zeigt ein Pfad auf eine Verknuepfung, steht dort deren Titel; gefiltert wird ueber den
+/// Fremdschluessel.
+#[test]
+fn path_to_a_lookup_shows_its_title_and_filters_by_key() {
+    let mut ddic = spec::data_dictionary::DataDictionary::empty();
+    ddic.add_package(spec::package::Package::new("core"));
+    ddic.add_entity(EntitySpec::new("Country", "core", "Countries").field(atom("name")));
+    ddic.add_entity(EntitySpec::new("Agent", "core", "Agents").field(atom("city")));
+    let mut video = EntitySpec::new("Video", "core", "Videos")
+        .field(atom("name"))
+        .list_view(ListView::with_columns(
+            "default",
+            vec![
+                spec::ListColumn::new("agent/country").with_width("9em"),
+                spec::ListColumn::new("agent/city"),
+            ],
+        ));
+    video.set_selection_fields(vec!["agent/country".into(), "agent/city".into()]);
+    ddic.add_entity(video);
+    for (name, one, one_field, many, many_field) in [
+        ("a", "Agent", "_Videos", "Video", "agent"),
+        ("c", "Country", "_Agents", "Agent", "country"),
+    ] {
+        ddic.add_relationship(
+            Relationship::new(name, "core")
+                .with_one(one, one_field)
+                .with_many(many, many_field),
+        );
+    }
+    ddic.validate_list_views().expect("Ansichten");
+    ddic.validate_filter_paths().expect("Filter");
+    ddic.activate();
+    let video = ddic.active_entity("Video").unwrap();
+    let anns = line_item_annotations(&ddic, video, &[]);
+    let line_item = find(&anns, "UI.LineItem", None);
+    assert_eq!(
+        datafield_paths(line_item),
+        vec!["agent/country/name", "agent/city"]
+    );
+    let json = serde_json::to_string(line_item).unwrap();
+    assert!(json.contains("{@i18n>Agent.country}"), "{json}");
+    let widths = list_column_widths(&ddic, "Video").unwrap().to_string();
+    assert!(
+        widths.contains("DataField::agent::country::name"),
+        "{widths}"
+    );
+    let anns = Annotations::from_entity(&ddic, video, &[], &[]);
+    let json = serde_json::to_string(&anns).unwrap();
+    assert!(json.contains("\"agent/country_ID\""), "{json}");
+}
+
 /// Fiori laesst in Spaltenschluesseln keinen `/` zu und bricht sonst die ganze Liste ab.
 #[test]
 fn width_of_a_path_column_uses_a_valid_key() {
@@ -458,8 +509,7 @@ fn width_of_a_path_column_uses_a_valid_key() {
     ddic.activate();
     let widths = list_column_widths(&ddic, "Video").expect("Breiten");
     assert_eq!(
-        widths["@com.sap.vocabularies.UI.v1.LineItem"]["columns"]["DataField::agent::city"]
-            ["width"],
+        widths["@com.sap.vocabularies.UI.v1.LineItem"]["columns"]["DataField::agent::city"]["width"],
         "10em"
     );
 }
@@ -611,5 +661,5 @@ fn designer_member_value_helps_use_existing_properties() {
             }
         }
     }
-    assert_eq!(count, 13);
+    assert_eq!(count, 14);
 }

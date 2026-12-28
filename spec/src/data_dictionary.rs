@@ -1,12 +1,15 @@
 mod facet_search;
+mod field_path;
 pub use facet_search::FacetSearchPlan;
+pub use field_path::FieldPath;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::entity_spec::{
-    ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, ValueListFilter,
+    ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, OwnRows,
+    ValueListFilter,
 };
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
 use crate::{
@@ -345,8 +348,9 @@ impl DataDictionary {
                 .collect();
             ListView::with_columns(ListView::DEFAULT, columns)
         };
-        // Je Feld der Entitaet eine Zeile mit allem, was die Liste betrifft. Die Zeilen legt der
-        // Designer-Store an. Eine leere Position heisst: nicht angezeigt.
+        // Je Feld der Entitaet eine Zeile mit allem, was die Liste betrifft. Diese Zeilen legt der
+        // Designer-Store an, der Benutzer ergaenzt Zeilen fuer Pfade (`account/city`).
+        // Eine leere Position heisst: nicht angezeigt.
         // Die Wertehilfe zeigt nur die Festwerte des Felds. Dessen Liste traegt der Store in
         // `value_list` ein; gefiltert wird ueber den Namen, denn der Dialog zeigt ihn an.
         let mut default_values =
@@ -358,7 +362,10 @@ impl DataDictionary {
             });
         }
         let mut list_field_ent = EntitySpec::new("EntityListField", core.name(), "List")
-            .field(FieldSpec::atom("field", "Field", "Edm.String").computed())
+            .field(reloading(
+                open_member_field("field", "Field", "path", "owner"),
+                "_ListFields",
+            ))
             .field(FieldSpec::atom("label", "Label", "Edm.String").computed())
             .field(reloading(
                 FieldSpec::atom("column_pos", "Column", "Edm.Int32"),
@@ -384,13 +391,23 @@ impl DataDictionary {
                 ("filter_pos", "6em"),
                 ("filter_default", "12em"),
             ]))
-            .with_fixed_rows()
+            .field(derived_name("owner"))
+            .field(derived_name("path_ids"))
+            .field(FieldSpec::atom("own_row", "own_row", "Edm.Boolean").computed())
+            .field(FieldSpec::atom("field_control", "field_control", "Edm.Byte").computed())
+            .with_own_rows(OwnRows {
+                field: "field".into(),
+                flag: "own_row".into(),
+                control: "field_control".into(),
+            })
             .without_audit();
         list_field_ent.title_field = Some("field".into());
         let view_column_ent =
             EntitySpec::new("EntityViewColumn", core.name(), "Additional List Views")
                 .field(FieldSpec::atom("view", "View", "Edm.String"))
-                .field(member_field("field", "Field", "column", "entity_ID"))
+                .field(open_member_field("field", "Field", "view_column", "owner"))
+                .field(derived_name("owner"))
+                .field(derived_name("path_ids"))
                 .field(reloading(
                     FieldSpec::atom("order", "Column", "Edm.Int32"),
                     "_ViewColumns",
@@ -748,7 +765,16 @@ impl DataDictionary {
                 value_list_ent,
                 component_ent,
                 component_use_ent,
-                hide(list_field_ent, &["value_list"]),
+                hide(
+                    list_field_ent,
+                    &[
+                        "value_list",
+                        "owner",
+                        "path_ids",
+                        "own_row",
+                        "field_control",
+                    ],
+                ),
                 view_column_ent,
                 hide(facet_ent, &["owner"]),
                 hide(facet_field_ent, &["owner_ID"]),
@@ -1516,8 +1542,9 @@ impl DataDictionary {
     ///
     /// Regeln: Ansichtsnamen eindeutig pro Entitaet, ohne `#` und Leerzeichen;
     /// mindestens eine Spalte; keine doppelten Spalten; jede Spalte ist ein
-    /// Atom oder eine einwertige Navigation, deren Ziel ein Titelfeld hat.
-    /// Sammelnavigationen sind als Spalte nicht zulaessig.
+    /// Atom oder eine einwertige Navigation, deren Ziel ein Titelfeld hat,
+    /// oder ein Pfad dorthin (`account/city`). Eine Sammelnavigation selbst ist als Spalte
+    /// nicht zulaessig, ein Pfad darf ueber sie fuehren.
     pub fn validate_list_views(&self) -> Result<(), String> {
         info!("validiere ListViews");
         let mut active = self.clone();
@@ -1599,16 +1626,9 @@ fn replace_field(fields: &mut Vec<FieldSpec>, field: FieldSpec) {
     fields.push(field);
 }
 
-/// Prueft eine Listenspalte `col` der Entitaet `entity` (aktivierter Stand).
+/// Prueft eine Listenspalte `col` (Feld oder Pfad) der Entitaet `entity` (aktivierter Stand).
 fn check_list_column(active: &DataDictionary, entity: &str, col: &str) -> Result<(), String> {
-    let e = active
-        .active_entity(entity)
-        .ok_or_else(|| format!("Entitaet '{entity}' nicht aktiv"))?;
-    let field = e
-        .fields()
-        .find(|f| f.name() == col)
-        .ok_or_else(|| format!("Feld '{col}' existiert nicht"))?;
-    match field {
+    match active.resolve_path(entity, col)?.field {
         FieldSpec::Atom { .. } | FieldSpec::Measure { .. } => Ok(()),
         FieldSpec::Lookup {
             entity: target,

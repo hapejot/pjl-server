@@ -2125,9 +2125,19 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
             "DELETE requires a single entity addressed by key",
         ));
     };
+    let ddic = state.ddic();
+    // Nur die direkte Anfrage pruefen: mit der Elternentitaet verschwinden alle Zeilen.
+    let own_rows = ddic
+        .active_entity_by_setname(&set)
+        .and_then(EntitySpec::own_rows);
+    if own_rows.is_some_and(|own| record.get(&own.flag) != Some(json!(true))) {
+        return Err(ODataError::from_store(StoreError::Conflict(
+            "Diese Zeile gehoert zum Modell und laesst sich nicht loeschen".into(),
+        )));
+    }
     delete_record(
         state.store.as_ref(),
-        &state.ddic(),
+        &ddic,
         &set,
         &EntityKey::from(&*record),
     )

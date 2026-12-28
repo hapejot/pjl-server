@@ -60,14 +60,23 @@ pub(crate) fn capability_annotations_for_entity(
         } else {
             ""
         };
-        let editable_rows = !entity.fixed_rows();
+        let deletable = match entity.own_rows() {
+            Some(own) => format!(r#"Path="{}""#, own.flag),
+            None => r#"Bool="true""#.to_string(),
+        };
         let mut annotations = vec![format!(
-            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Capabilities.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="true"/></Record></Annotation><Annotation Term="Capabilities.DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="{editable_rows}"/></Record></Annotation><Annotation Term="Capabilities.InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="{editable_rows}"/><PropertyValue Property="NonInsertableProperties"><Collection>{generated_id}</Collection></PropertyValue></Record></Annotation>{}</Annotations>"##,
+            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Capabilities.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="true"/></Record></Annotation><Annotation Term="Capabilities.DeleteRestrictions"><Record><PropertyValue Property="Deletable" {deletable}/></Record></Annotation><Annotation Term="Capabilities.InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="true"/><PropertyValue Property="NonInsertableProperties"><Collection>{generated_id}</Collection></PropertyValue></Record></Annotation>{}</Annotations>"##,
             navigation_restrictions(ddic, entity)
         )];
         if entity.primary_key().is_none() {
             annotations.push(format!(
                 r##"<Annotations Target="Service.{entity_name}/ID"><Annotation Term="Core.Computed" Bool="true"/></Annotations>"##
+            ));
+        }
+        if let Some(own) = entity.own_rows() {
+            annotations.push(format!(
+                r##"<Annotations Target="Service.{entity_name}/{}"><Annotation Term="Common.FieldControl" Path="{}"/></Annotations>"##,
+                own.field, own.control
             ));
         }
         return annotations;
@@ -109,11 +118,17 @@ fn navigation_restrictions(ddic: &DataDictionary, entity: &EntitySpec) -> String
     let restricted: String = ddic
         .owned_children(entity.name())
         .map(|relationship| {
-            let editable_rows = !ddic
+            // Haengt das Loeschen vom Satz ab, gilt die Angabe am EntitySet des Ziels.
+            let deletable = if ddic
                 .active_entity(relationship.many())
-                .is_some_and(EntitySpec::fixed_rows);
+                .is_some_and(|many| many.own_rows().is_some())
+            {
+                ""
+            } else {
+                r#"<PropertyValue Property="DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="true"/></Record></PropertyValue>"#
+            };
             format!(
-                r##"<Record><PropertyValue Property="NavigationProperty" NavigationPropertyPath="{nav}"/><PropertyValue Property="InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="{editable_rows}"/></Record></PropertyValue><PropertyValue Property="DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="{editable_rows}"/></Record></PropertyValue></Record>"##,
+                r##"<Record><PropertyValue Property="NavigationProperty" NavigationPropertyPath="{nav}"/><PropertyValue Property="InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="true"/></Record></PropertyValue>{deletable}</Record>"##,
                 nav = relationship.one_property()
             )
         })

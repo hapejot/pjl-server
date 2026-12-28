@@ -663,3 +663,92 @@ fn designer_member_value_helps_use_existing_properties() {
     }
     assert_eq!(count, 14);
 }
+
+/// Kunde mit Rechnungen; `columns` ist die Standardansicht der Rechnung, `facet` die
+/// Einstellung des Abschnitts am Kunden.
+fn related_ddic(columns: serde_json::Value, facet: serde_json::Value) -> DataDictionary {
+    let text = |name: &str| serde_json::json!({"Atom": {"name": name, "label": name, "edm_type": "Edm.String"}});
+    let relation = |name: &str, one: &str, back: &str| {
+        serde_json::json!({"name": name, "package": "test", "one": one,
+            "one_field": "_Invoices", "many": "Invoice", "many_property": back})
+    };
+    let mut ddic: DataDictionary = serde_json::from_value(serde_json::json!({
+        "packages": [{"name": "test"}],
+        "entities": [
+            {"name": "Invoice", "package": "test", "type_name_plural": "Invoices",
+             "title_field": "number", "fields": [text("number")],
+             "list_views": [{"name": "default", "columns": columns},
+                {"name": "full", "columns": [{"field": "customer"}]}]},
+            {"name": "Customer", "package": "test", "type_name_plural": "Customers",
+             "title_field": "company", "fields": [text("company"), text("city")],
+             "facets": facet},
+            {"name": "Agent", "package": "test", "type_name_plural": "Agents",
+             "title_field": "nick", "fields": [text("nick")]}
+        ],
+        "relationships": [relation("ic", "Customer", "customer"), relation("ia", "Agent", "agent")], "apps": []
+    }))
+    .unwrap();
+    ddic.activate();
+    ddic
+}
+
+/// Ziel des Rechnungsabschnitts und der LineItem dazu.
+fn related_list(ddic: &DataDictionary, owner: &str) -> (String, String) {
+    let owner = ddic.active_entity(owner).unwrap();
+    let target = facet_target_path(ddic, owner, "_Invoices");
+    let qualifier = target.split_once('#').map(|(_, qualifier)| qualifier);
+    let invoice = ddic.active_entity("Invoice").unwrap();
+    let annotations = line_item_annotations(ddic, invoice, &[]);
+    let line_item = find(&annotations, "UI.LineItem", qualifier);
+    (target.clone(), serde_json::to_string(line_item).unwrap())
+}
+
+#[test]
+fn related_lists_leave_out_the_way_back() {
+    let columns = serde_json::json!([{"field": "number", "width": "9em"},
+        {"field": "customer", "width": "8em"}, "customer/city", {"field": "agent", "width": "7em"}]);
+    let ddic = related_ddic(columns, serde_json::json!([]));
+
+    let (target, columns) = related_list(&ddic, "Customer");
+    assert_eq!(target, "_Invoices/@UI.LineItem#_without_customer");
+    assert!(!columns.contains("customer/"), "{columns}");
+    assert!(columns.contains("agent/nick"), "{columns}");
+    let (target, columns) = related_list(&ddic, "Agent");
+    assert_eq!(target, "_Invoices/@UI.LineItem#_without_agent");
+    assert!(columns.contains("customer/city"), "{columns}");
+    assert!(!columns.contains("agent/nick"), "{columns}");
+
+    let invoice = ddic.active_entity("Invoice").unwrap();
+    let all = line_item_annotations(&ddic, invoice, &[]);
+    let list = serde_json::to_string(find(&all, "UI.LineItem", None)).unwrap();
+    assert!(list.contains("customer/company") && list.contains("agent/nick"));
+    let variants = all.iter().filter(|a| a.term == "UI.PresentationVariant");
+    assert_eq!(variants.count(), 2, "keine weitere Ansicht in der Liste");
+
+    let widths = related_column_widths(&ddic, "Customer", "_Invoices", "Invoice");
+    assert_eq!(
+        serde_json::Value::Object(widths),
+        serde_json::json!({"@com.sap.vocabularies.UI.v1.LineItem#_without_customer": {"columns": {
+            "DataField::number": {"width": "9em"}, "DataField::agent::nick": {"width": "7em"}}}})
+    );
+}
+
+#[test]
+fn related_lists_keep_assigned_views_and_the_only_column() {
+    let both = serde_json::json!(["number", "customer"]);
+    let view = |view: &str| serde_json::json!([{"facet": "_Invoices", "view": view}]);
+    for (columns, facet, target) in [
+        (both.clone(), view("default"), "_Invoices/@UI.LineItem"),
+        (both, view("full"), "_Invoices/@UI.LineItem#full"),
+        (
+            serde_json::json!(["customer"]),
+            serde_json::json!([]),
+            "_Invoices/@UI.LineItem",
+        ),
+    ] {
+        let ddic = related_ddic(columns, facet);
+        let (actual, columns) = related_list(&ddic, "Customer");
+        assert_eq!(actual, target);
+        assert!(columns.contains("customer/company"), "{columns}");
+    }
+}

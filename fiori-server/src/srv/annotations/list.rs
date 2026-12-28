@@ -2,7 +2,7 @@ use super::{Annotation, Collection, PropertyValue, Record, target_key_of};
 use crate::srv::app_entity_names;
 use serde_json::{Value, json};
 use spec::data_dictionary::DataDictionary;
-use spec::{EntitySpec, FieldPath, FieldSpec, ListColumn};
+use spec::{EntitySpec, FieldPath, FieldSpec, ListColumn, ListView};
 use tracing::info;
 
 /// Listenannotationen einer Entität.
@@ -15,31 +15,35 @@ use tracing::info;
 ///   sind die Auswahlpunkte in der ListReport-Ansicht (siehe `flp.rs`).
 /// * Eine fehlende `default`-Ansicht wird durch dieselbe Fallback-Spalte ersetzt, weil
 ///   Fiori Elements ein unqualifiziertes LineItem fuer die Standardtabelle braucht.
+/// * Je Object Page, auf der die Liste ohne ihre Rueckverknuepfung erscheint, ein weiteres
+///   `UI.LineItem`, siehe `related_view`.
 pub(crate) fn line_item_annotations(
     ddic: &DataDictionary,
     x: &EntitySpec,
     app_entities: &[String],
 ) -> Vec<Annotation> {
-    let views = x.list_views();
-    if views.is_empty() {
-        return vec![line_item(
-            ddic,
-            None,
-            &[ListColumn::new(default_line_item_column(x))],
-            x,
-            app_entities,
-        )];
+    let mut out = vec![line_item(ddic, None, &default_columns(x), x, app_entities)];
+    for relation in ddic.relationships() {
+        if relation.many_opt() != Some(x.name()) {
+            continue;
+        }
+        let view = relation
+            .one_opt()
+            .and_then(|one| ddic.active_entity(one))
+            .zip(relation.one_field_opt())
+            .and_then(|(owner, nav)| related_view(ddic, owner, nav));
+        if let Some(view) = view {
+            out.push(line_item(
+                ddic,
+                Some(view.name()),
+                view.columns(),
+                x,
+                app_entities,
+            ));
+        }
     }
 
-    let mut out = Vec::new();
-    let default_cols: Vec<ListColumn> = views
-        .iter()
-        .find(|v| v.is_default())
-        .map(|v| v.columns().to_vec())
-        .unwrap_or_else(|| vec![ListColumn::new(default_line_item_column(x))]);
-    out.push(line_item(ddic, None, &default_cols, x, app_entities));
-
-    for view in views {
+    for view in x.list_views() {
         if !view.is_default() {
             out.push(line_item(
                 ddic,
@@ -52,6 +56,45 @@ pub(crate) fn line_item_annotations(
         out.push(presentation_variant(view.name()));
     }
     out
+}
+
+/// Spalten der Standardansicht, ohne eine solche die Fallback-Spalte.
+fn default_columns(x: &EntitySpec) -> Vec<ListColumn> {
+    x.list_views()
+        .iter()
+        .find(|view| view.is_default())
+        .map(|view| view.columns().to_vec())
+        .unwrap_or_else(|| vec![ListColumn::new(default_line_item_column(x))])
+}
+
+/// Spalten der Liste `nav` auf der Object Page von `owner`: die Standardansicht ohne die
+/// Rueckverknuepfung und ohne Pfade darueber. Deren Wert waere in jeder Zeile der Datensatz,
+/// auf dessen Seite die Liste steht.
+///
+/// `None`, wenn die Standardansicht unveraendert gilt: Die Facette nennt selbst eine Ansicht
+/// (auch `default`), es gibt nichts wegzulassen, oder es bliebe keine Spalte uebrig.
+pub(crate) fn related_view(
+    ddic: &DataDictionary,
+    owner: &EntitySpec,
+    nav: &str,
+) -> Option<ListView> {
+    if owner.facet(nav).is_some_and(|facet| facet.view().is_some()) {
+        return None;
+    }
+    let relation = ddic.relationships().find(|relation| {
+        relation.one_opt() == Some(owner.name()) && relation.one_field_opt() == Some(nav)
+    })?;
+    let back = relation.many_property_opt()?;
+    let all = default_columns(ddic.active_entity(relation.many_opt()?)?);
+    let columns: Vec<ListColumn> = all
+        .iter()
+        .filter(|column| column.field().split('/').next() != Some(back))
+        .cloned()
+        .collect();
+    if columns.is_empty() || columns.len() == all.len() {
+        return None;
+    }
+    Some(ListView::with_columns(format!("_without_{back}"), columns))
 }
 
 fn default_line_item_column(entity: &EntitySpec) -> String {
@@ -165,9 +208,35 @@ fn line_item(
 /// Liefert `None`, wenn keine Spalte eine Breite hat.
 pub(crate) fn list_column_widths(ddic: &DataDictionary, entity: &str) -> Option<Value> {
     let x = ddic.active_entity(entity)?;
+    let widths = view_widths(ddic, x, x.list_views());
+    (!widths.is_empty()).then(|| Value::Object(widths))
+}
+
+/// Spaltenbreiten der Liste `nav` auf der Object Page von `owner`, Schluessel wie in
+/// `list_column_widths`.
+pub(crate) fn related_column_widths(
+    ddic: &DataDictionary,
+    owner: &str,
+    nav: &str,
+    entity: &str,
+) -> serde_json::Map<String, Value> {
+    let (Some(owner), Some(x)) = (ddic.active_entity(owner), ddic.active_entity(entity)) else {
+        return serde_json::Map::new();
+    };
+    match related_view(ddic, owner, nav) {
+        Some(view) => view_widths(ddic, x, &[view]),
+        None => view_widths(ddic, x, x.list_views()),
+    }
+}
+
+fn view_widths(
+    ddic: &DataDictionary,
+    x: &EntitySpec,
+    views: &[ListView],
+) -> serde_json::Map<String, Value> {
     let app_entities = app_entity_names(ddic);
     let mut out = serde_json::Map::new();
-    for view in x.list_views() {
+    for view in views {
         let mut columns = serde_json::Map::new();
         for column in view.columns() {
             if let Some(width) = column.width() {
@@ -187,7 +256,7 @@ pub(crate) fn list_column_widths(ddic: &DataDictionary, entity: &str) -> Option<
         };
         out.insert(key, json!({ "columns": columns }));
     }
-    (!out.is_empty()).then(|| Value::Object(out))
+    out
 }
 
 /// Schluessel einer Spalte in der Fiori-Elements-Konfiguration. Entspricht dem Record-Typ,

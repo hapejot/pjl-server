@@ -497,12 +497,9 @@ pub async fn app_manifest_handler(
 
         // Spaltenbreiten der Tabellen auf der Object Page, bisher nur im Designer.
         if _state.sticky.is_some() {
-            if let Some(Value::Object(tables)) =
-                crate::srv::list_column_widths(&ddic, &child_entity)
-            {
-                for (line_item, columns) in tables {
-                    object_controls.insert(format!("{nav}/{line_item}"), columns);
-                }
+            let tables = crate::srv::related_column_widths(&ddic, &main_name, &nav, &child_entity);
+            for (line_item, columns) in tables {
+                object_controls.insert(format!("{nav}/{line_item}"), columns);
             }
         }
 

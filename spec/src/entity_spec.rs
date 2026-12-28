@@ -752,7 +752,8 @@ pub struct FacetSpec {
     /// (z. B. `_ActorSceneMap`), `General` (Feldabschnitt Main), `Default`
     /// (nicht genannte Felder) oder ein frei gewaehlter Schluessel mit `fields`.
     pub(crate) facet: String,
-    /// Listenansicht der Zielentitaet. Fehlt sie oder ist `default`, gilt das Standard-LineItem.
+    /// Listenansicht der Zielentitaet. Fehlt sie, gilt `default` ohne die Verknuepfung zurueck
+    /// zu dieser Entitaet. Mit `default` erscheint die Standardansicht vollstaendig.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) view: Option<String>,
     /// Titel des Facetten-Abschnitts. Fehlt er, wird der Schluessel verwendet.

@@ -39,7 +39,7 @@ pub(crate) use annotations::{
 };
 pub(crate) use annotations::{
     capability_annotations_for_entity, code_list_annotations, list_column_widths,
-    search_restrictions, target_key_of,
+    related_column_widths, search_restrictions, target_key_of,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1906,14 +1906,9 @@ async fn draft_action(
                 .await
                 .map_err(ODataError::from_store)?;
             for (child_set, foreign_key) in owned_children_of(&state.ddic(), set) {
-                let children = children_of(
-                    state.store.as_ref(),
-                    &child_set,
-                    &foreign_key,
-                    &key.id,
-                )
-                .await
-                .map_err(ODataError::from_store)?;
+                let children = children_of(state.store.as_ref(), &child_set, &foreign_key, &key.id)
+                    .await
+                    .map_err(ODataError::from_store)?;
                 for child in children {
                     if child.is_active_entity() {
                         state
@@ -2071,7 +2066,9 @@ async fn patch_handler(
         Ok(spec) => spec,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = validate_write(&spec, &body).and_then(|()| reject_read_only(&spec, &body, false)) {
+    if let Err(e) =
+        validate_write(&spec, &body).and_then(|()| reject_read_only(&spec, &body, false))
+    {
         return e.into_response();
     }
     let ekey = match entity_key(&spec, key) {
@@ -2188,7 +2185,9 @@ async fn delete_owned_children(
             let child_key = EntityKey::from(&child);
             if !parent.is_active_entity && !child.is_active_entity() {
                 // Parent is draft, child is also draft: delete it WITHOUT deleting active sibling
-                store.delete_entity_tree_only(&child_set, &child_key).await?;
+                store
+                    .delete_entity_tree_only(&child_set, &child_key)
+                    .await?;
             } else if parent.is_active_entity {
                 // Parent is active: delete all children (will also delete active siblings if draft)
                 store.delete_entity(&child_set, &child_key).await?;

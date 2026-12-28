@@ -16,7 +16,7 @@ pub(crate) fn facet_target_path(ddic: &DataDictionary, x: &EntitySpec, nav: &str
     if let Some(view) = related_view(ddic, x, nav) {
         return format!("{nav}/@UI.LineItem#{}", view.name());
     }
-    match x.facet(nav).and_then(|f| f.view()) {
+    match ddic.facet_view(x, nav) {
         Some(view) if view != spec::ListView::DEFAULT => format!("{nav}/@UI.LineItem#{view}"),
         _ => format!("{nav}/@UI.LineItem"),
     }

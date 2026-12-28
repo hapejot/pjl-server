@@ -155,7 +155,8 @@ impl DataDictionary {
         for (facet, title) in [
             ("_Fields", "Fields"),
             ("_ListFields", "List"),
-            ("_ViewColumns", "Additional List Views"),
+            ("_ListViews", "List Views"),
+            ("_Facets", "Facets"),
         ] {
             entity_ent.add_facet(FacetSpec::new(facet, None, Some(title.into()), vec![]));
         }
@@ -446,18 +447,41 @@ impl DataDictionary {
                 target_property: "list_name".into(),
             });
         }
-        let mut list_field_ent = EntitySpec::new("EntityListField", core.name(), "List")
-            .field(reloading(
-                open_member_field("field", "Field", "path", "owner"),
-                "_ListFields",
-            ))
-            .field(FieldSpec::atom("label", "Label", "Edm.String").computed())
-            .field(reloading(
-                FieldSpec::atom("column_pos", "Column", "Edm.Int32"),
-                "_ListFields",
-            ))
-            .field(FieldSpec::atom("width", "Width", "Edm.String"))
-            .field(fixed_value_field("priority", "Priority", "PrioritySet"))
+        // Zeilen je Feld, gemeinsam fuer die Standardansicht (`EntityListField`) und weitere
+        // Ansichten (`EntityViewField`). `table` ist die Tabelle, die nach Aenderungen neu laedt.
+        let list_rows = |name: &str, title: &str, table: &str| {
+            let reloading = |mut field: FieldSpec| {
+                if let FieldSpec::Atom { side_effects, .. } = &mut field {
+                    side_effects.push(table.to_string());
+                }
+                field
+            };
+            let mut entity = EntitySpec::new(name, core.name(), title)
+                .field(reloading(open_member_field(
+                    "field", "Field", "path", "owner",
+                )))
+                .field(FieldSpec::atom("label", "Label", "Edm.String").computed())
+                .field(reloading(FieldSpec::atom(
+                    "column_pos",
+                    "Column",
+                    "Edm.Int32",
+                )))
+                .field(FieldSpec::atom("width", "Width", "Edm.String"))
+                .field(fixed_value_field("priority", "Priority", "PrioritySet"))
+                .field(derived_name("owner"))
+                .field(derived_name("path_ids"))
+                .field(FieldSpec::atom("own_row", "own_row", "Edm.Boolean").computed())
+                .field(FieldSpec::atom("field_control", "field_control", "Edm.Byte").computed())
+                .with_own_rows("own_row")
+                .with_row_states(vec![RowState::Control {
+                    field: "field".into(),
+                    by: "field_control".into(),
+                }])
+                .without_audit();
+            entity.title_field = Some("field".into());
+            entity
+        };
+        let list_field_ent = list_rows("EntityListField", "List", "entity/_ListFields")
             .field(reloading(
                 FieldSpec::atom("filter_pos", "Filter", "Edm.Int32"),
                 "_ListFields",
@@ -475,44 +499,67 @@ impl DataDictionary {
                 ("priority", "8em"),
                 ("filter_pos", "6em"),
                 ("filter_default", "12em"),
+            ]));
+        let view_field_ent = list_rows("EntityViewField", "Columns", "view/_Fields")
+            .field(derived_id("entity_ID"))
+            .list_view(wide_view(&[
+                ("field", "14em"),
+                ("label", "14em"),
+                ("column_pos", "6em"),
+                ("width", "7em"),
+                ("priority", "8em"),
+            ]));
+        let mut list_view_ent = EntitySpec::new("EntityListView", core.name(), "List Views")
+            .field(FieldSpec::atom("name", "Name", "Edm.String"))
+            .field(FieldSpec::atom("title", "Title", "Edm.String"))
+            .field(FieldSpec::bool_field("tab", "Show as Tab"))
+            .field(FieldSpec::atom("used_by", "Used By", "Edm.String").computed())
+            .field(FieldSpec::atom("unused", "unused", "Edm.Boolean").computed())
+            .field(derived_name("role"))
+            .field(FieldSpec::atom("order", "order", "Edm.Int64").computed())
+            .list_view(wide_view(&[
+                ("name", "12em"),
+                ("title", "14em"),
+                ("tab", "8em"),
+                ("used_by", "18em"),
             ]))
-            .field(derived_name("owner"))
-            .field(derived_name("path_ids"))
-            .field(FieldSpec::atom("own_row", "own_row", "Edm.Boolean").computed())
-            .field(FieldSpec::atom("field_control", "field_control", "Edm.Byte").computed())
-            .with_own_rows("own_row")
-            .with_row_states(vec![RowState::Control {
-                field: "field".into(),
-                by: "field_control".into(),
-            }])
+            // Eine Ansicht, die eine Facette nennt, bleibt.
+            .with_own_rows("unused")
             .without_audit();
-        list_field_ent.title_field = Some("field".into());
-        let view_column_ent =
-            EntitySpec::new("EntityViewColumn", core.name(), "Additional List Views")
-                .field(FieldSpec::atom("view", "View", "Edm.String"))
-                .field(open_member_field("field", "Field", "view_column", "owner"))
-                .field(derived_name("owner"))
-                .field(derived_name("path_ids"))
-                .field(reloading(
-                    FieldSpec::atom("order", "Column", "Edm.Int32"),
-                    "_ViewColumns",
-                ))
-                .field(FieldSpec::atom("width", "Width", "Edm.String"))
-                .field(fixed_value_field("priority", "Priority", "PrioritySet"))
-                .list_view(wide_view(&[
-                    ("view", "11em"),
-                    ("field", "14em"),
-                    ("order", "6em"),
-                    ("width", "7em"),
-                    ("priority", "8em"),
-                ]))
-                .without_audit();
+        list_view_ent.set_type_name(Some("List View".into()));
+        for (facet, title, fields) in [
+            (
+                "General",
+                "General",
+                &["name", "title", "tab", "used_by"][..],
+            ),
+            ("_Fields", "Columns", &[][..]),
+        ] {
+            let fields = fields.iter().map(|field| field.to_string()).collect();
+            list_view_ent.add_facet(FacetSpec::new(facet, None, Some(title.into()), fields));
+        }
         let facet_ent = EntitySpec::new("EntityFacet", core.name(), "Facets")
-            .field(open_member_field("facet", "Facet", "facet", "owner"))
+            .field(reloading(
+                open_member_field("facet", "Facet", "facet", "owner"),
+                "_Facets",
+            ))
             .field(derived_name("owner"))
-            .field(FieldSpec::atom("view", "List View", "Edm.String"))
+            .field(derived_name("target_entity"))
+            .field(derived_id("view_ID"))
+            .field(open_member_field(
+                "view",
+                "List View",
+                "list_view",
+                "target_entity",
+            ))
             .field(FieldSpec::atom("title", "Title", "Edm.String"))
             .field(FieldSpec::atom("order", "Position", "Edm.Int64"))
+            .list_view(wide_view(&[
+                ("facet", "13em"),
+                ("view", "13em"),
+                ("title", "14em"),
+                ("order", "6em"),
+            ]))
             .without_audit();
         let facet_field_ent = EntitySpec::new("EntityFacetField", core.name(), "Facet Fields")
             .field(member_field("field", "Field", "field", "owner_ID"))
@@ -663,11 +710,18 @@ impl DataDictionary {
                 "entity",
             ),
             (
-                "entity_view_columns",
+                "entity_list_views",
                 "Entity",
-                "_ViewColumns",
-                "EntityViewColumn",
+                "_ListViews",
+                "EntityListView",
                 "entity",
+            ),
+            (
+                "list_view_fields",
+                "EntityListView",
+                "_Fields",
+                "EntityViewField",
+                "view",
             ),
             (
                 "entity_facets",
@@ -888,8 +942,12 @@ impl DataDictionary {
                         "field_control",
                     ],
                 ),
-                view_column_ent,
-                hide(facet_ent, &["owner"]),
+                hide(list_view_ent, &["unused", "role", "order"]),
+                hide(
+                    view_field_ent,
+                    &["owner", "path_ids", "own_row", "field_control", "entity_ID"],
+                ),
+                hide(facet_ent, &["owner", "target_entity", "view_ID"]),
                 hide(facet_field_ent, &["owner_ID"]),
                 hidden_field_ent,
                 hidden_facet_ent,
@@ -1674,6 +1732,12 @@ impl DataDictionary {
                 {
                     return Err(format!("{ctx}: ungueltiger Ansichtsname"));
                 }
+                if view.name.starts_with(ListView::RESERVED_PREFIX) {
+                    return Err(format!(
+                        "{ctx}: Ansichtsnamen mit '{}' vergibt der Server",
+                        ListView::RESERVED_PREFIX
+                    ));
+                }
                 if seen_names.contains(&view.name.as_str()) {
                     return Err(format!("{ctx}: Ansichtsname doppelt"));
                 }
@@ -1702,6 +1766,42 @@ impl DataDictionary {
             }
         }
         Ok(())
+    }
+
+    /// Ansicht, die `owner` fuer die Liste `nav` nennt. `None` auch dann, wenn die Zielentitaet
+    /// sie nicht kennt; `unknown_facet_views` meldet solche Faelle.
+    pub fn facet_view(&self, owner: &EntitySpec, nav: &str) -> Option<String> {
+        let view = owner.facet(nav)?.view()?;
+        let known = view == ListView::DEFAULT
+            || self
+                .relationships
+                .iter()
+                .find(|r| r.one_opt() == Some(owner.name()) && r.one_field_opt() == Some(nav))
+                .and_then(|r| {
+                    self.entities
+                        .iter()
+                        .find(|e| r.many_opt() == Some(e.name()))
+                })
+                .is_none_or(|target| target.list_views().iter().any(|v| v.name() == view));
+        known.then(|| view.to_string())
+    }
+
+    /// Facetten, deren Ansicht es auf der Zielentitaet nicht gibt, als fertige Meldungen.
+    pub fn unknown_facet_views(&self) -> Vec<String> {
+        self.entities
+            .iter()
+            .flat_map(|entity| entity.facets().iter().map(move |facet| (entity, facet)))
+            .filter_map(|(entity, facet)| {
+                let view = facet.view()?;
+                self.facet_view(entity, facet.facet()).is_none().then(|| {
+                    format!(
+                        "{}: Facette '{}' nennt die Listenansicht '{view}', die es nicht gibt",
+                        entity.name(),
+                        facet.facet()
+                    )
+                })
+            })
+            .collect()
     }
 
     /// Gibt eine Zusammenfassung des Dictionarys auf der Standardausgabe aus (Diagnose).

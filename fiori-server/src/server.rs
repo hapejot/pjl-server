@@ -19,7 +19,7 @@ use postgres_relational_store::PostgresStore;
 use spec::data_dictionary::DataDictionary;
 use spec_schema::DdicSchemaSource;
 use sqlite_relational_store::RelationalStore;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::config::ServerConfig;
 use crate::ddic_store::DdicStore;
@@ -455,6 +455,9 @@ fn load_dictionary(
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Aktion: {e}", file.label))?;
     ddic.facet_searches()
         .map_err(|e| anyhow::anyhow!("'{}': ungueltige Facettensuche: {e}", file.label))?;
+    for problem in ddic.unknown_facet_views() {
+        warn!("'{}': {problem}, es gilt die Standardansicht", file.label);
+    }
     info!(
         "dictionary '{}': {} entities, {} apps",
         file.label,
@@ -605,7 +608,10 @@ mod tests {
         let mut buffer = std::io::Cursor::new(Vec::new());
         let mut zip = zip::ZipWriter::new(&mut buffer);
         for (name, text) in [
-            ("scripts/A.st", "PjlEntity subclass: A [ action_go: ctx [ ^ctx ] ]"),
+            (
+                "scripts/A.st",
+                "PjlEntity subclass: A [ action_go: ctx [ ^ctx ] ]",
+            ),
             ("scripts/B.rhai", "fn action_go(ctx) { ctx }"),
         ] {
             zip.start_file(name, zip::write::SimpleFileOptions::default())

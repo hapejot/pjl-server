@@ -53,7 +53,9 @@ pub(crate) fn line_item_annotations(
                 app_entities,
             ));
         }
-        out.push(presentation_variant(view.name()));
+        if view.is_tab() {
+            out.push(presentation_variant(view));
+        }
     }
     out
 }
@@ -78,7 +80,7 @@ pub(crate) fn related_view(
     owner: &EntitySpec,
     nav: &str,
 ) -> Option<ListView> {
-    if owner.facet(nav).is_some_and(|facet| facet.view().is_some()) {
+    if ddic.facet_view(owner, nav).is_some() {
         return None;
     }
     let relation = ddic.relationships().find(|relation| {
@@ -94,7 +96,10 @@ pub(crate) fn related_view(
     if columns.is_empty() || columns.len() == all.len() {
         return None;
     }
-    Some(ListView::with_columns(format!("_without_{back}"), columns))
+    Some(ListView::with_columns(
+        format!("{}{back}", ListView::RESERVED_PREFIX),
+        columns,
+    ))
 }
 
 fn default_line_item_column(entity: &EntitySpec) -> String {
@@ -383,7 +388,8 @@ pub(crate) fn data_field(path: &str, link: bool) -> Record {
 
 /// `UI.PresentationVariant` fuer eine Listenansicht. Die Ansicht `default`
 /// ist unqualifiziert, alle anderen tragen `#<name>`.
-fn presentation_variant(view_name: &str) -> Annotation {
+fn presentation_variant(view: &ListView) -> Annotation {
+    let view_name = view.name();
     info!("presentation_variant: view_name={}", view_name);
     let (qualifier, line_item_path) = if view_name == spec::ListView::DEFAULT {
         (None, "@UI.LineItem".to_string())
@@ -396,7 +402,7 @@ fn presentation_variant(view_name: &str) -> Annotation {
     let visualizations = Collection::new().add_annotation_path(line_item_path);
     let mut ann = Annotation::new("UI.PresentationVariant").record(
         Record::new("UI.PresentationVariantType")
-            .add(PropertyValue::new("Text").string(view_name))
+            .add(PropertyValue::new("Text").string(view.title()))
             .add(PropertyValue::new("Visualizations").collection(visualizations)),
     );
     ann.qualifier = qualifier;

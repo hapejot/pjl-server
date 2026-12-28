@@ -380,6 +380,10 @@ impl DataStore for Extender {
         format!("Extender -> {}", self.inner.component_info())
     }
 
+    fn deletes_owned_children(&self) -> bool {
+        self.inner.deletes_owned_children()
+    }
+
     async fn get_collection(
         &self,
         set_name: &str,

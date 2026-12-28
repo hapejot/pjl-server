@@ -7,7 +7,7 @@
 //! | `text` | eigene Textfelder ohne Festwertliste (Titelfeld, Einheitenfeld) |
 //! | `column` | Felder und einwertige Verknuepfungen (Anker eigener Listenspalten) |
 //! | `path` | Felder direkt verknuepfter Entitaeten als Pfad (`account/city`) |
-//! | `view_column` | `column` und `path` |
+//! | `list_view` | Listenansichten |
 //! | `field` | wie `column`, mit Audit-Feldern (Abschnitte, ausgeblendete Felder) |
 //! | `facet` | Listen-Navigationen, Langtexte, `General` und `Default` |
 //! | `reference` | Bezug eines Felds: Festwertlisten, Entitaeten oder Einheitenfelder |
@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 use data_store::{DataRecord, StoreError};
 use serde_json::{Value, json};
+use spec::ListView;
 use spec::data_dictionary::CODE_FK_SUFFIX;
 use spec::entity_spec::ID_SUFFIX;
 use uuid::Uuid;
@@ -118,7 +119,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
             continue;
         };
         let label = text(&field, "label").unwrap_or(name);
-        let mut usages = vec!["column", "view_column", "field"];
+        let mut usages = vec!["column", "field"];
         // Ein Feld mit Festwertliste wird zur Laufzeit eine Verknuepfung.
         let list = text(&field, "value_list_ID");
         if list.is_none() {
@@ -149,7 +150,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         let label = text(&role, "label")
             .or_else(|| text(&role, "role"))
             .unwrap_or(name);
-        let usages = ["column", "view_column", "field", "property"];
+        let usages = ["column", "field", "property"];
         members.add(entity, &usages, name, label)?;
     }
 
@@ -164,18 +165,24 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         }
         if let Some(name) = text(&relation, "target_field") {
             let label = text(&relation, "many_label").unwrap_or(name);
-            members.add(many, &["column", "view_column", "field"], name, label)?;
+            members.add(many, &["column", "field"], name, label)?;
             members.add(many, &["property"], &foreign_key(name, own_key(one)), label)?;
         }
     }
 
     for choice in paths::Model::new(sets).choices() {
-        members.add(
-            &choice.entity,
-            &["path", "view_column"],
-            &choice.path,
-            &choice.label,
-        )?;
+        members.add(&choice.entity, &["path"], &choice.path, &choice.label)?;
+    }
+
+    for view in values(sets, list_fields::VIEWS) {
+        if let (Some(entity), Some(name)) = (text(&view, "entity_ID"), text(&view, "name")) {
+            members.add(
+                entity,
+                &["list_view"],
+                name,
+                text(&view, "title").unwrap_or(name),
+            )?;
+        }
     }
 
     for list in values(sets, "ValueListSet") {
@@ -194,6 +201,12 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         let Some(id) = text(entity, "ID") else {
             continue;
         };
+        members.add(
+            id,
+            &["list_view"],
+            ListView::DEFAULT,
+            "Alle Spalten der Liste",
+        )?;
         members.add(id, &["facet"], "General", "Allgemeine Felder")?;
         members.add(id, &["facet"], "Default", "Alle nicht genannten Felder")?;
         if !own_key(id) {
@@ -201,7 +214,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         }
         if entity.get("audited").and_then(Value::as_bool) != Some(false) {
             for field in spec::system_user::audit_fields() {
-                members.add(id, &["view_column", "field"], field.name(), field.label())?;
+                members.add(id, &["field"], field.name(), field.label())?;
             }
         }
     }
@@ -232,7 +245,7 @@ pub(super) fn link_owners(sets: &mut Sets) -> Result<(), StoreError> {
         "EntityFacetSet",
         "EntityUiListColumnSet",
         list_fields::FIELDS,
-        list_fields::VIEW_COLUMNS,
+        list_fields::VIEW_FIELDS,
     ] {
         link(sets, set, "owner", "entity_ID", &entity_names, NO_ENTITY)?;
     }

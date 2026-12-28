@@ -188,7 +188,7 @@ Im `ui`-Block einer Entität:
 * `list_columns`: Custom Column, Fragment-Inhalt ist die Zelle.
 * `list_templates`: zusätzlicher Tab (View) in der ListReport-Seite mit eigenem Fragment.
   Die Standardansicht bleibt erhalten.
-* Zusätzliche Views ohne eigenes Fragment: `list_views` im Entity-Schema (`name`, `columns`).
+* Zusätzliche Views ohne eigenes Fragment: `list_views` im Entity-Schema (`name`, `title`, `columns`).
 
 ### Facettensuche
 

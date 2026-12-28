@@ -31,7 +31,7 @@ mod members;
 mod paths;
 
 /// Sets, die in `ddic.json` persistiert werden. Alle anderen Sets bleiben im Speicher.
-const PERSISTED: [&str; 25] = [
+const PERSISTED: [&str; 26] = [
     "PackageSet",
     "EntitySet",
     "FieldSet",
@@ -42,7 +42,8 @@ const PERSISTED: [&str; 25] = [
     "ComponentSet",
     "ComponentUseSet",
     list_fields::FIELDS,
-    list_fields::VIEW_COLUMNS,
+    list_fields::VIEWS,
+    list_fields::VIEW_FIELDS,
     "EntityFacetSet",
     "EntityFacetFieldSet",
     "EntityHiddenFieldSet",
@@ -1801,6 +1802,10 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
     dictionary
         .validate_list_views()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Listenansichten: {e}")))?;
+    let unknown = dictionary.unknown_facet_views();
+    if !unknown.is_empty() {
+        return Err(StoreError::Conflict(unknown.join("; ")));
+    }
     dictionary
         .validate_filter_paths()
         .map_err(|e| StoreError::Conflict(format!("ungueltige Filterfelder: {e}")))?;
@@ -1828,13 +1833,19 @@ fn build(base: &Value, sets: &Sets) -> Result<Value, StoreError> {
 
 /// Schluessel fuer die Eindeutigkeit innerhalb eines Sets.
 fn unique_key(set: &str, v: &Value) -> Option<String> {
-    // Doppelte Listenzeilen prueft `list_fields`, auch beim Aendern.
-    if set == "EntitySeedSet" || set == list_fields::FIELDS {
+    // Doppelte Ansichten und Listenzeilen prueft `list_fields`, auch beim Aendern.
+    if set == "EntitySeedSet"
+        || [
+            list_fields::FIELDS,
+            list_fields::VIEWS,
+            list_fields::VIEW_FIELDS,
+        ]
+        .contains(&set)
+    {
         return None;
     }
     let parent_key = match set {
         "ComponentUseSet"
-        | list_fields::VIEW_COLUMNS
         | "EntityFacetSet"
         | "EntityHiddenFieldSet"
         | "EntityHiddenFacetSet"
@@ -1852,13 +1863,6 @@ fn unique_key(set: &str, v: &Value) -> Option<String> {
         let parent = text(v, parent_key)?;
         let child = match set {
             "ComponentUseSet" => text(v, "instance")?,
-            list_fields::VIEW_COLUMNS => {
-                return Some(format!(
-                    "{parent}/{}:{}",
-                    text(v, "view")?,
-                    text(v, "field")?
-                ));
-            }
             "EntityHiddenFieldSet" => text(v, "field")?,
             "EntityFacetSet" | "EntityHiddenFacetSet" => text(v, "facet")?,
             "EntityUiSectionSet" | "EntityUiListColumnSet" | "EntityUiListTemplateSet" => {
@@ -1897,12 +1901,13 @@ fn unique_key(set: &str, v: &Value) -> Option<String> {
 }
 
 fn cascade_children(sets: &mut Sets, set: &str, id: &str) {
-    const CASCADES: [(&str, &str, &str); 20] = [
+    const CASCADES: [(&str, &str, &str); 21] = [
         ("EntitySet", "FieldSet", "entity_ID"),
         ("EntitySet", "EntitySeedSet", "entity_ID"),
         ("EntitySeedSet", "EntitySeedValueSet", "seed_ID"),
         ("EntitySet", list_fields::FIELDS, "entity_ID"),
-        ("EntitySet", list_fields::VIEW_COLUMNS, "entity_ID"),
+        ("EntitySet", list_fields::VIEWS, "entity_ID"),
+        (list_fields::VIEWS, list_fields::VIEW_FIELDS, "view_ID"),
         ("EntitySet", "EntityFacetSet", "entity_ID"),
         ("EntitySet", "EntityHiddenFieldSet", "entity_ID"),
         ("EntitySet", "EntityHiddenFacetSet", "entity_ID"),
@@ -1969,6 +1974,12 @@ impl DataStore for DdicStore {
         format!("DdicStore -> {}", self.path.display())
     }
 
+    /// Siehe `cascade_children`. Einzeln geloescht waere das Dictionary zwischendurch ungueltig,
+    /// z. B. eine Ansicht ohne Spalten.
+    fn deletes_owned_children(&self) -> bool {
+        true
+    }
+
     async fn get_collection(
         &self,
         set: &str,
@@ -2013,8 +2024,11 @@ impl DataStore for DdicStore {
         if set == "FieldSet" {
             FieldSet::prepare_write(obj)?;
         }
-        if set == list_fields::FIELDS {
+        if set == list_fields::FIELDS || set == list_fields::VIEW_FIELDS {
             list_fields::prepare_create(obj);
+        }
+        if set == list_fields::VIEWS {
+            list_fields::prepare_view(obj);
         }
         if set == "EntitySeedSet" {
             obj.entry("name").or_insert(json!("Seed"));
@@ -2053,6 +2067,9 @@ impl DataStore for DdicStore {
             list.push(new.clone());
             if set == "EntitySet" {
                 EntitySet::on_create(sets, &new)?;
+            }
+            if set == list_fields::VIEWS {
+                list_fields::copy_default(sets, &new.id().to_string())?;
             }
             if let Some(changed) = new_value.as_object() {
                 fields::after_write(sets, set, &new.id().to_string(), changed)?;
@@ -2652,10 +2669,8 @@ mod tests {
         let working = store.fork();
         working
             .create_entity(
-                "EntityViewColumnSet",
-                &json!({
-                    "entity_ID": entity.id().to_string(), "view": "short", "field": "name"
-                }),
+                "EntityListViewSet",
+                &json!({ "entity_ID": entity.id().to_string(), "name": "short" }),
             )
             .await
             .unwrap();
@@ -2669,16 +2684,6 @@ mod tests {
                     "type": "Edm.Int64", "display_format": "bytes"
                 }),
                 "/entities/0/fields/1/Atom/ui",
-                Value::Null,
-            ),
-            (
-                "EntityViewColumnSet",
-                "priority",
-                json!({
-                    "entity_ID": entity.id().to_string(), "view": "short", "field": "Formatted",
-                    "priority": "high"
-                }),
-                "/entities/0/list_views/0/columns/1/priority",
                 Value::Null,
             ),
             (

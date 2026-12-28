@@ -225,7 +225,7 @@ Das Manifest ist eine Fiori-Elements-V4-App mit Flexible Column Layout:
 
 Die Spalten der Liste sind explizit und benannt an der Entität definiert:
 
-* `EntitySpec.list_views: Vec<ListView>` mit `name`, optional `role` (noch ohne Wirkung), geordneten `columns`.
+* `EntitySpec.list_views: Vec<ListView>` mit `name`, optional `title` (Beschriftung des Reiters), `tab` und `role` (noch ohne Wirkung), geordneten `columns`.
 * Jede Spalte ist ein `ListColumn` mit `field`, optional `width` und `priority`:
   * `field`: Atom (`file_size`) oder einwertige Navigation (`scene` -> Anzeige `scene/name`).
     Sammelnavigationen sind nicht zulässig.
@@ -235,7 +235,8 @@ Die Spalten der Liste sind explizit und benannt an der Entität definiert:
   * JSON-Kurzform: ein blosser String (`"file_size"`) ist eine Spalte ohne Breite und Priorität.
     Beispiel: `{"field": "name", "width": "20%", "priority": "high"}`.
 * `default` ist die Standardansicht (unqualifiziertes `UI.LineItem`). Jede weitere Ansicht
-  erzeugt `UI.LineItem#<name>` und `UI.PresentationVariant#<name>`.
+  erzeugt `UI.LineItem#<name>` und `UI.PresentationVariant#<name>`. Mit `"tab": false` entfällt
+  die Variante: Die Ansicht ist dann kein Reiter, sondern nur für Facetten (`facets[].view`) da.
 * Mehr als eine Ansicht: ListReport zeigt eine View-Leiste (`options.settings.views.paths`).
 * Ohne Ansichten wird das Titelfeld (`title_field`, sonst `name`) verwendet; andernfalls das erste darstellbare Atom- oder einwertige Lookup-Feld.
 * Validierung: `DataDictionary::validate_list_views()`, beim Laden von `ddic.json` im

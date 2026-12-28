@@ -86,7 +86,7 @@ Der Designer ist kein eigenes Programm, sondern der Laufzeitserver mit `--design
 
 **Persistierte Sets**
 
-Der `DdicStore` persistiert die folgenden 25 Sets. Die Pfade bezeichnen die jeweilige Abbildung in `ddic.json`; `[]` steht für ein Array-Element.
+Der `DdicStore` persistiert die folgenden 26 Sets. Die Pfade bezeichnen die jeweilige Abbildung in `ddic.json`; `[]` steht für ein Array-Element.
 
 | Set | Bedeutung | Abbildung in `ddic.json` |
 |---|---|---|
@@ -98,7 +98,7 @@ Der `DdicStore` persistiert die folgenden 25 Sets. Die Pfade bezeichnen die jewe
 | `ValueListSet`, `ValueSet` | Festwertlisten und ihre Werte | `value_lists[]`, `value_lists[].values[]` |
 | `ComponentSet`, `ComponentUseSet`, `ComponentUseRoleSet` | Komponentendefinitionen und ihre Verwendung/Rollen | `components[]`, `component_uses[]` |
 | `EntityListFieldSet` | Liste: je Feld Spaltenposition, Breite, Priorität, Filterposition und Vorbelegung | Ansicht `default` in `entities[].list_views[]`, `entities[].selection_fields[]`, `entities[].filter_defaults` |
-| `EntityViewColumnSet` | Spalten weiterer Listenansichten | übrige Ansichten in `entities[].list_views[]` |
+| `EntityListViewSet`, `EntityViewFieldSet` | Weitere Listenansichten und ihre Spalten | übrige Ansichten in `entities[].list_views[]` |
 | `EntityFacetSet`, `EntityFacetFieldSet` | Facetten und ihre Felder | `entities[].facets[]` |
 | `EntityHiddenFieldSet`, `EntityHiddenFacetSet` | Ausgeblendete Felder und Facetten | `entities[].ui.hidden_fields[]`, `entities[].ui.hide_facets[]` |
 | `EntityUiSectionSet`, `EntityUiListColumnSet`, `EntityUiListTemplateSet` | Eigene Object-Page-Abschnitte, Listenspalten und Listentabs | `entities[].ui.sections[]`, `entities[].ui.list_columns[]`, `entities[].ui.list_templates[]` |
@@ -132,9 +132,23 @@ Der Abschnitt „List“ einer Entität enthält für jedes Feld genau eine Zeil
 - Pfade folgen Umbenennungen von Feldern und Verknüpfungen, auch in anderen Entitäten. Wird ein Teil des Pfads gelöscht, entfällt die Zeile.
 - Wird ein Feld umbenannt, behält es seine Angaben. Wird es gelöscht, entfallen sie, auch in weiteren Ansichten.
 - Angaben zu Feldern, die der Designer nicht kennt, erscheinen mit der Beschriftung „(unbekanntes Feld)“ und bleiben erhalten, bis sie geleert werden.
-- „Additional List Views“ enthält die Spalten weiterer Ansichten, ebenfalls mit Feldern oder Pfaden. Eine Ansicht besteht, solange eine Spalte sie nennt. Filter gelten für alle Ansichten.
-- Auf der Detailseite einer verknüpften Entität zeigt eine Liste die Spalten des Defaults ohne die Verknüpfung zurück: Die Verkaufschancen einer Firma zeigen also weder `account` noch `account/city`. Wäre das die einzige Spalte, bleibt sie stehen. Nennt die Facette unter „List View“ eine Ansicht, gilt diese unverändert, mit `default` also der vollständige Default.
-- `role` einer Ansicht zeigt der Designer nicht an, der Wert bleibt in `ddic.json` erhalten.
+
+**Weitere Listenansichten**
+
+Der Abschnitt „List Views“ enthält weitere Spalten-Sets einer Entität. Die Standardansicht `default` steht dort nicht, sie wird unter „List“ gepflegt.
+
+- Eine neue Ansicht beginnt mit einer Kopie der Spalten aus „List“. Spätere Änderungen an „List“ wirken nicht auf sie. Die Tabelle „Columns“ auf der Detailseite folgt denselben Regeln wie „List“, nur ohne Filter: Diese gelten für alle Ansichten.
+- „Name“ ist der technische Name, ohne Leerzeichen. „Title“ (`title`) ist die Beschriftung des Reiters; fehlt er, steht dort der Name.
+- „Show as Tab“ legt fest, ob die Ansicht als Reiter in der App erscheint. Ausgeschaltet steht `"tab": false` in `ddic.json`. Das passt für Ansichten, die nur auf Detailseiten gebraucht werden.
+- Eine Ansicht braucht mindestens eine Spalte. Solange eine Facette sie verwendet („Used By“), lässt sie sich nicht löschen.
+- `role` zeigt der Designer nicht an, der Wert bleibt in `ddic.json` erhalten.
+
+Welche Spalten eine Liste auf einer Detailseite zeigt, bestimmt die Facette der Entität, zu der die Seite gehört:
+
+- Ohne Angabe erscheinen die Spalten aus „List“ ohne die Verknüpfung zurück. Die Verkaufschancen einer Firma zeigen also weder `account` noch `account/city`. Wäre das die einzige Spalte, bleibt sie stehen.
+- Mit einer Ansicht unter „List View“ gilt diese unverändert, mit `default` also alle Spalten aus „List“. Dazu legt man unter „Facets“ einen Eintrag mit der Navigation an, z. B. `_Opportunities`. Die Wertehilfe bietet die Ansichten der Zielentität an.
+- Wird die Ansicht umbenannt, folgt die Facette. Eine unbekannte Ansicht lehnt der Designer beim Sichern ab. Die Laufzeit meldet sie beim Start als Warnung und verhält sich wie ohne Angabe.
+- Eingetragene Facetten stehen auf der Seite vor den nicht eingetragenen.
 
 Für einen Multiline-Abschnitt, dessen besondere Darstellung erhalten bleiben soll, wird in `EntityFacetSet` eine Facette mit `facet` gleich dem Feldnamen, optionalem `title` und gewünschtem `order` angelegt. In `EntityFacetFieldSet` wird dafür kein Kinddatensatz angelegt; so bleibt es ein eigener Langtext-Abschnitt statt einer normalen Feldgruppe.
 

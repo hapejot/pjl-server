@@ -475,6 +475,32 @@ pub async fn app_manifest_handler(
           ]
         }));
 
+        let mut child_settings = serde_json::Map::new();
+        child_settings.insert(
+            "contextPath".into(),
+            json!(format!("/{}/{}", main_set, nav)),
+        );
+        if _state.sticky.is_some() {
+            let mut controls = serde_json::Map::new();
+            for nested in ddic
+                .relationships()
+                .filter(|r| r.one_opt() == Some(child_entity.as_str()) && r.many_opt().is_some())
+            {
+                let nested_nav = nested.one_property();
+                let tables = crate::srv::related_column_widths(
+                    &ddic,
+                    &child_entity,
+                    nested_nav,
+                    nested.many(),
+                );
+                for (line_item, columns) in tables {
+                    controls.insert(format!("{nested_nav}/{line_item}"), columns);
+                }
+            }
+            if !controls.is_empty() {
+                child_settings.insert("controlConfiguration".into(), Value::Object(controls));
+            }
+        }
         targets.insert(
             child_object_target.clone(),
             json!({
@@ -483,9 +509,7 @@ pub async fn app_manifest_handler(
               "id": child_object_target,
               "name": "sap.fe.templates.ObjectPage",
               "options": {
-                "settings": {
-                  "contextPath": format!("/{}/{}", main_set, nav)
-                }
+                "settings": Value::Object(child_settings)
               },
               "type": "Component"
             }),
@@ -654,7 +678,7 @@ pub async fn app_manifest_handler(
 
 /// Ansichten der ListReport-Seite aus den Listenansichten der Hauptentitaet.
 ///
-/// Nur bei mehr als einer Ansicht: dann erscheint die Auswahl (View-Leiste) und
+/// Ansichten mit `tab: false` fehlen hier. Nur bei mehr als einer Ansicht: dann erscheint die Auswahl (View-Leiste) und
 /// jede Ansicht zeigt ihr `UI.PresentationVariant#<name>` (bzw. unqualifiziert
 /// fuer `default`). Mit einer oder keiner Ansicht bleibt die Seite unveraendert.
 pub(crate) fn list_views_settings(
@@ -664,7 +688,7 @@ pub(crate) fn list_views_settings(
     let mut out = serde_json::Map::new();
     let views = entity.list_views();
     let mut ordered: Vec<&spec::ListView> = views.iter().filter(|v| v.is_default()).collect();
-    ordered.extend(views.iter().filter(|v| !v.is_default()));
+    ordered.extend(views.iter().filter(|v| v.is_tab() && !v.is_default()));
     let mut paths: Vec<Value> = ordered
         .iter()
         .map(|v| {

@@ -779,13 +779,21 @@ pub enum FilterDefault {
 /// Eine benannte Listenansicht einer Entitaet.
 ///
 /// `name = "default"` ist die Standardansicht (`UI.LineItem` ohne Qualifier).
-/// Jede andere Ansicht erzeugt `UI.LineItem#<name>` und `UI.PresentationVariant#<name>`.
+/// Jede andere Ansicht erzeugt `UI.LineItem#<name>` und, als Reiter der Liste,
+/// `UI.PresentationVariant#<name>`.
 /// `role` ist vorbereitet fuer eine rollenbasierte Auswahl; heute ohne Wirkung.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ListView {
     pub(crate) name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) role: Option<String>,
+    /// Beschriftung des Reiters. Fehlt sie, gilt `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    /// `false`: kein Reiter in der Liste, die Ansicht ist nur fuer Facetten gedacht.
+    /// Ohne Wirkung bei der Ansicht `default`.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub(crate) tab: bool,
     /// Geordnete Spalten. Siehe `ListColumn`.
     pub(crate) columns: Vec<ListColumn>,
 }
@@ -793,12 +801,16 @@ pub struct ListView {
 impl ListView {
     /// Name der Standardansicht.
     pub const DEFAULT: &'static str = "default";
+    /// Anfang der Namen, die der Server selbst vergibt (Liste ohne Rueckverknuepfung).
+    pub const RESERVED_PREFIX: &'static str = "_without_";
 
     /// Ansicht aus reinen Feldnamen (ohne Breite und Prioritaet).
     pub fn new(name: impl Into<String>, columns: &[&str]) -> Self {
         Self {
             name: name.into(),
             role: None,
+            title: None,
+            tab: true,
             columns: columns.iter().map(|c| ListColumn::new(*c)).collect(),
         }
     }
@@ -808,6 +820,8 @@ impl ListView {
         Self {
             name: name.into(),
             role: None,
+            title: None,
+            tab: true,
             columns,
         }
     }
@@ -1167,6 +1181,16 @@ impl ListView {
     /// Rolle der Ansicht, falls gesetzt (heute ohne Wirkung).
     pub fn role(&self) -> Option<&str> {
         self.role.as_deref()
+    }
+
+    /// Beschriftung des Reiters.
+    pub fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Erscheint die Ansicht als Reiter der Liste?
+    pub fn is_tab(&self) -> bool {
+        self.tab || self.is_default()
     }
 
     /// Geordnete Spalten der Ansicht.

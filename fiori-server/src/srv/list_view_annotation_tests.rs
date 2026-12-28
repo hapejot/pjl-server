@@ -661,7 +661,7 @@ fn designer_member_value_helps_use_existing_properties() {
             }
         }
     }
-    assert_eq!(count, 14);
+    assert_eq!(count, 15);
 }
 
 /// Kunde mit Rechnungen; `columns` ist die Standardansicht der Rechnung, `facet` die
@@ -751,4 +751,53 @@ fn related_lists_keep_assigned_views_and_the_only_column() {
         assert_eq!(actual, target);
         assert!(columns.contains("customer/company"), "{columns}");
     }
+}
+
+#[test]
+fn views_without_a_tab_stay_out_of_the_list() {
+    let view = |extra: serde_json::Value| {
+        let mut view = serde_json::json!({"name": "full", "columns": ["customer"]});
+        view.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut value = serde_json::to_value(related_ddic(
+            serde_json::json!(["number"]),
+            serde_json::json!([]),
+        ))
+        .unwrap();
+        value["entities"][0]["list_views"][1] = view;
+        let mut ddic: DataDictionary = serde_json::from_value(value).unwrap();
+        ddic.activate();
+        let invoice = ddic.active_entity("Invoice").unwrap();
+        let tabs = crate::flp::list_views_settings(invoice, &[]);
+        let annotations = line_item_annotations(&ddic, invoice, &[]);
+        // Fuer Facetten gibt es die Spalten in jedem Fall.
+        find(&annotations, "UI.LineItem", Some("full"));
+        let variants: Vec<String> = annotations
+            .iter()
+            .filter(|a| a.term == "UI.PresentationVariant")
+            .map(|a| serde_json::to_string(a).unwrap())
+            .collect();
+        (tabs, variants)
+    };
+    let (tabs, variants) = view(serde_json::json!({"title": "Alle Angaben"}));
+    assert_eq!(tabs["views"]["paths"].as_array().unwrap().len(), 2);
+    assert!(variants[1].contains("Alle Angaben"), "{variants:?}");
+    let (tabs, variants) = view(serde_json::json!({"tab": false}));
+    assert!(tabs.is_empty());
+    assert_eq!(variants.len(), 1);
+}
+
+#[test]
+fn unknown_facet_views_fall_back_to_the_default() {
+    let facet = serde_json::json!([{"facet": "_Invoices", "view": "missing"}]);
+    let ddic = related_ddic(serde_json::json!(["number", "customer"]), facet);
+    let (target, _) = related_list(&ddic, "Customer");
+    assert_eq!(target, "_Invoices/@UI.LineItem#_without_customer");
+    let problems = ddic.unknown_facet_views();
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].contains("Customer") && problems[0].contains("'missing'"),
+        "{problems:?}"
+    );
 }

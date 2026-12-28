@@ -374,6 +374,13 @@ pub struct ReadHooks {
 #[async_trait::async_trait]
 pub trait DataStore: Send + Sync {
     fn component_info(&self) -> String;
+
+    /// `true`, wenn `delete_entity` abhaengige Saetze selbst mitloescht. Sonst loescht der
+    /// Aufrufer sie vorher einzeln.
+    fn deletes_owned_children(&self) -> bool {
+        false
+    }
+
     // -- Collections --
     async fn get_collection(
         &self,

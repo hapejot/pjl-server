@@ -2129,7 +2129,7 @@ async fn delete_entity(state: &AppState, segments: &[PathSegment]) -> Result<(),
         .and_then(EntitySpec::own_rows);
     if own_rows.is_some_and(|own| record.get(own) != Some(json!(true))) {
         return Err(ODataError::from_store(StoreError::Conflict(
-            "Diese Zeile gehoert zum Modell und laesst sich nicht loeschen".into(),
+            "Das Modell verwendet diese Zeile, sie laesst sich nicht loeschen".into(),
         )));
     }
     delete_record(
@@ -2149,7 +2149,9 @@ pub(crate) async fn delete_record(
     set: &str,
     key: &EntityKey,
 ) -> Result<(), StoreError> {
-    delete_owned_children(store, ddic, set, key).await?;
+    if !store.deletes_owned_children() {
+        delete_owned_children(store, ddic, set, key).await?;
+    }
     let draft_enabled = ddic
         .active_entity_by_setname(set)
         .is_some_and(|entity| entity.draft_enabled());

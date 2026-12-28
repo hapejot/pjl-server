@@ -201,7 +201,7 @@ pub(super) fn records(base: &Value, sets: &Sets) -> Result<Vec<DataRecord>, Stor
         }
         if entity.get("audited").and_then(Value::as_bool) != Some(false) {
             for field in spec::system_user::audit_fields() {
-                members.add(id, &["field"], field.name(), field.label())?;
+                members.add(id, &["view_column", "field"], field.name(), field.label())?;
             }
         }
     }

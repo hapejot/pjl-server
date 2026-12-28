@@ -448,6 +448,54 @@ async fn only_path_rows_can_be_deleted_on_their_own() {
     }
 }
 
+/// Audit-Felder ergaenzt die Laufzeit erst beim Laden, sie stehen nicht in `ddic.json`.
+#[tokio::test]
+async fn audit_fields_can_be_columns_and_filters() {
+    let f = Fixture::new();
+    for (pos, field) in spec::system_user::audit_fields().iter().enumerate() {
+        let patch = json!({"column_pos": pos + 3, "filter_pos": pos + 3});
+        set(&f.store, field.name(), patch).await.unwrap();
+    }
+    for path in ["account/ChangedAt", "account/CreatedBy", "Owner/fullname"] {
+        add_path(&f.store, path).await.unwrap();
+        set(&f.store, path, json!({"filter_pos": 1})).await.unwrap();
+    }
+    let row = find(&f.store, super::FIELDS, "field", "Owner/fullname").await;
+    assert_eq!(row["label"], "Owner / Full Name");
+    let id = order_id(&f.store).await;
+    let column = json!({"entity_ID": id, "view": "short", "field": "CreatedAt"});
+    f.store
+        .create_entity(super::VIEW_COLUMNS, &column)
+        .await
+        .unwrap();
+    let order = f.order();
+    assert_eq!(default_columns(&order).as_array().unwrap().len(), 10);
+    assert!(!order["fields"].to_string().contains("CreatedAt"));
+
+    let error = add_path(&f.store, "Owner/nope").await.unwrap_err();
+    assert!(error.contains("in 'SystemUser' nicht"), "{error}");
+    let entities = all(&f.store, "EntitySet").await;
+    assert_eq!(entities.len(), 2, "SystemUser gehoert nicht zum Modell");
+}
+
+/// Fuehrt das Modell den Benutzer selbst, gelten auch dessen eigene Felder.
+#[tokio::test]
+async fn audit_paths_reach_fields_of_an_own_system_user() {
+    let f = Fixture::new();
+    let entities = all(&f.store, "EntitySet").await;
+    let package = &entities[0]["package_ID"];
+    let user = json!({"name": "SystemUser", "title": "Benutzer", "package_ID": package});
+    let user = f.store.create_entity("EntitySet", &user).await.unwrap();
+    // `name` legt der Designer mit der Entitaet an.
+    let field = json!({"entity_ID": user.id(), "name": "department", "label": "Abteilung",
+        "edm_type": "Edm.String"});
+    f.store.create_entity("FieldSet", &field).await.unwrap();
+    for path in ["Owner/department", "Owner/name", "Owner/fullname"] {
+        add_path(&f.store, path).await.unwrap();
+        set(&f.store, path, json!({"column_pos": 1})).await.unwrap();
+    }
+}
+
 /// Ueber eine Sammlung sind nur direkte Felder moeglich, und nur als Spalte.
 #[tokio::test]
 async fn paths_over_a_collection_are_columns_only() {
@@ -455,7 +503,12 @@ async fn paths_over_a_collection_are_columns_only() {
     let accounts = all(&f.store, "EntitySet").await;
     let account = accounts.iter().find(|e| e["name"] == "Account").unwrap();
     let create = |path: &str| json!({"entity_ID": account["ID"], "field": path});
-    for path in ["_Orders/account", "_Orders/status", "_Orders/account/name"] {
+    for path in [
+        "_Orders/account",
+        "_Orders/status",
+        "_Orders/account/name",
+        "_Orders/CreatedBy",
+    ] {
         let error = f
             .store
             .create_entity(super::FIELDS, &create(path))

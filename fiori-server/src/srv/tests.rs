@@ -66,7 +66,17 @@ fn annotations_use_custom_primary_key_instead_of_synthetic_id() {
     let code_list = code_list_annotations(entity).concat();
     assert!(code_list.contains(r#"Target="Service.Currency/code""#));
 
-    let capabilities = capability_annotations_for_entity(&ddic, entity).concat();
+    let capabilities = capability_annotations_for_entity(
+        &ddic,
+        entity,
+        rights::Changes {
+            create: true,
+            update: true,
+            edit: true,
+            delete: true,
+        },
+    )
+    .concat();
     assert!(!capabilities.contains(r#"Target="Service.Currency/ID""#));
     assert!(!capabilities.contains("<PropertyPath>ID</PropertyPath>"));
 }

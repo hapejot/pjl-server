@@ -136,7 +136,10 @@ Es gelten die Rechte dessen, der den Import startet, nicht die des Autors. Wer S
 ### Oberfläche
 
 - **Launchpad:** Es zeigt nur Apps, deren Hauptentität der Benutzer mindestens mit Stufe `own` lesen darf.
-- **Buttons:** Anlegen, Bearbeiten, Löschen und Aktionen fehlen, wenn der Benutzer das Recht für die Entität gar nicht hat. Ob es für den einzelnen Satz reicht, zeigt in der ersten Fassung erst die Meldung des Servers. Dafür liefern `$metadata`, `site.json` und `manifest.json` je Benutzer andere Inhalte. Sie dürfen deshalb nicht in gemeinsamen Zwischenspeichern liegen (`Cache-Control: private, no-cache`).
+- **Buttons:** Anlegen, Bearbeiten, Löschen und Aktionen fehlen, wenn der Benutzer das Recht für die Entität gar nicht hat. Ob es für den einzelnen Satz reicht, zeigt in der ersten Fassung erst die Meldung des Servers. Eigene Buttons von Erweiterungen nennen die nötige Aktion mit `requiredAction`; ohne diese Angabe sind sie immer sichtbar.
+- **Links** führen nur zu Apps, die der Benutzer im Launchpad sieht.
+- **Zwischenspeicher:** `$metadata`, `site.json` und `manifest.json` haben damit je Benutzer andere Inhalte, OData-Antworten ohnehin. Mit eingeschalteten Rollen tragen deshalb alle Antworten außer statischen Dateien `Cache-Control: private, no-cache`, sofern sie nichts Eigenes angeben.
+- **`Owner` beim Bearbeiten:** Wer `SystemUser` nicht lesen darf, sieht im Eingabefeld die ID statt des Namens. Mit `read: own` auf `SystemUser` erscheint wenigstens der eigene Name.
 - **Zuordnung:** Die Seite eines Benutzers bekommt eine Tabelle „Rollen“ mit Auswahlhilfe.
 
 Die Oberfläche dient nur der Bequemlichkeit, die Prüfung liegt immer im Server.

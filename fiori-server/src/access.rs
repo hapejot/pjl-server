@@ -395,3 +395,6 @@ impl Hook for RolesHook {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod ui_tests;

@@ -35,14 +35,15 @@ pub(crate) fn entities(package: &str) -> [EntitySpec; 2] {
         // Gespeichert wird der Name der Rolle, nicht die ID des Eintrags.
         AtomValueList::entity_ref(&format!("{ROLE_LIST}Set"), CODE_FIELD, Some(LABEL_FIELD)),
     );
-    [
-        EntitySpec::new(ORG_UNIT, package, "Organizational Units")
-            .field(FieldSpec::string(NAME, "Name", 255))
-            .list_view(ListView::new("default", &[NAME, PARENT])),
-        EntitySpec::new(USER_ROLE, package, "Roles")
-            .field(role)
-            .list_view(ListView::new("default", &[ROLE])),
-    ]
+    let mut unit = EntitySpec::new(ORG_UNIT, package, "Organizational Units")
+        .field(FieldSpec::string(NAME, "Name", 255))
+        .list_view(ListView::new("default", &[NAME, PARENT]));
+    unit.set_type_name(Some("Organizational Unit".into()));
+    let mut assignment = EntitySpec::new(USER_ROLE, package, "Roles")
+        .field(role)
+        .list_view(ListView::new("default", &[ROLE]));
+    assignment.set_type_name(Some("Role".into()));
+    [unit, assignment]
 }
 
 pub(crate) fn relationships(package: &str) -> [Relationship; 3] {

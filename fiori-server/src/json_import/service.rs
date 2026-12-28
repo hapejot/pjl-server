@@ -27,7 +27,7 @@ use uuid::Uuid;
 use super::{Definition, ImportError, Mode, active_only, import_as, validate};
 use crate::AppState;
 use crate::access::Right;
-use crate::extension::{Extension, RouteAccess};
+use crate::extension::{Extension, REQUIRED_ACTION, RouteAccess};
 use crate::hook::{CurrentRecords, Extender, Hook, HookError, Operation};
 use crate::srv::{ODataError, rights::Rights};
 use crate::system_user::CURRENT_USER;
@@ -101,6 +101,7 @@ impl Extension for JsonImportExtension {
             json!({ACTION: {
                 "press": "jsonimport.ext.ImportDialog.openFromList",
                 "text": ACTION_TEXT,
+                REQUIRED_ACTION: IMPORT_ACTION,
                 "requiresSelection": true,
                 "enableOnSelect": "single"
             }})
@@ -112,6 +113,7 @@ impl Extension for JsonImportExtension {
             json!({"header": {"actions": {ACTION: {
                 "press": "jsonimport.ext.ImportDialog.openFromPage",
                 "text": ACTION_TEXT,
+                REQUIRED_ACTION: IMPORT_ACTION,
                 // Importiert wird mit der gesicherten Definition, nicht mit dem Entwurf.
                 "visible": "{= !${ui>/isEditable}}"
             }}}})

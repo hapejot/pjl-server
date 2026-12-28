@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -85,7 +85,13 @@ pub(crate) async fn check(State(gate): State<Gate>, request: Request, next: Next
             return response;
         }
     }
-    next.run(request).await
+    let mut response = next.run(request).await;
+    // Fast jede Antwort haengt vom Benutzer ab und gehoert nicht in gemeinsame Zwischenspeicher.
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("private, no-cache"));
+    response
 }
 
 /// 403, wenn Rollen eingeschaltet sind und der Benutzer kein Administrator ist.

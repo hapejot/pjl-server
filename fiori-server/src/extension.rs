@@ -20,6 +20,11 @@ use serde_json::{Value, json};
 use crate::AppState;
 pub use crate::access::routes::RouteAccess;
 
+/// Angabe an einem Button aus [`Extension::list_actions`] oder
+/// [`Extension::object_page_content`]: Aktion der Entitaet, deren Recht er braucht. Ohne das
+/// Recht fehlt der Button. Ins Manifest gelangt die Angabe nicht.
+pub const REQUIRED_ACTION: &str = "requiredAction";
+
 pub trait Extension: Send + Sync {
     /// Zusaetzliche Routen. Bekommt den Server-Zustand (Store, Konfiguration),
     /// liefert einen fertigen Router ohne offenen State.

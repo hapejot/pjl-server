@@ -1,6 +1,8 @@
 use spec::FieldSpec;
 use spec::{EntitySpec, RowState, data_dictionary::DataDictionary};
 
+use crate::srv::rights::Changes;
+
 /// Code-Listen-Annotationen fuer Einheiten/Waehrungen (SAP CodeList.v1).
 ///
 /// Die Runtime (UI5 `ODataMetaModel.requestCodeList`) laedt die Nachkommastellen nur,
@@ -51,9 +53,22 @@ pub(crate) fn search_restrictions(set_name: &str, entity: &EntitySpec) -> Option
 pub(crate) fn capability_annotations_for_entity(
     ddic: &DataDictionary,
     entity: &EntitySpec,
+    changes: Changes,
 ) -> Vec<String> {
     let entity_name = entity.name();
     let set_name = entity.setname();
+    let Changes {
+        create,
+        update,
+        edit,
+        delete,
+    } = changes;
+    // `Updatable` wertet Fiori Elements fuer den Button "Bearbeiten" der obersten Seite nicht aus.
+    let edit = if edit {
+        ""
+    } else {
+        r#"<Annotation Term="UI.UpdateHidden" Bool="true"/>"#
+    };
     if !entity.draft_enabled() {
         let generated_id = if entity.primary_key().is_none() {
             "<PropertyPath>ID</PropertyPath>"
@@ -61,12 +76,12 @@ pub(crate) fn capability_annotations_for_entity(
             ""
         };
         let deletable = match entity.own_rows() {
-            Some(flag) => format!(r#"Path="{flag}""#),
-            None => r#"Bool="true""#.to_string(),
+            Some(flag) if delete => format!(r#"Path="{flag}""#),
+            _ => format!(r#"Bool="{delete}""#),
         };
         let mut annotations = vec![format!(
-            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Capabilities.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="true"/></Record></Annotation><Annotation Term="Capabilities.DeleteRestrictions"><Record><PropertyValue Property="Deletable" {deletable}/></Record></Annotation><Annotation Term="Capabilities.InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="true"/><PropertyValue Property="NonInsertableProperties"><Collection>{generated_id}</Collection></PropertyValue></Record></Annotation>{}</Annotations>"##,
-            navigation_restrictions(ddic, entity)
+            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Capabilities.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="{update}"/></Record></Annotation><Annotation Term="Capabilities.DeleteRestrictions"><Record><PropertyValue Property="Deletable" {deletable}/></Record></Annotation><Annotation Term="Capabilities.InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="{create}"/><PropertyValue Property="NonInsertableProperties"><Collection>{generated_id}</Collection></PropertyValue></Record></Annotation>{edit}{}</Annotations>"##,
+            navigation_restrictions(ddic, entity, update)
         )];
         if entity.primary_key().is_none() {
             annotations.push(format!(
@@ -99,9 +114,9 @@ pub(crate) fn capability_annotations_for_entity(
 
     let result = vec![
         format!(
-            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Org.OData.Capabilities.V1.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="true"/></Record></Annotation><Annotation Term="Org.OData.Capabilities.V1.DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="true"/></Record></Annotation><Annotation Term="Org.OData.Capabilities.V1.InsertRestrictions"><Record Type="Capabilities.InsertRestrictionsType"><PropertyValue Property="Insertable" Bool="true"/><PropertyValue Property="NonInsertableProperties"><Collection>{generated_id}<PropertyPath>IsActiveEntity</PropertyPath><PropertyPath>HasActiveEntity</PropertyPath><PropertyPath>HasDraftEntity</PropertyPath></Collection></PropertyValue></Record></Annotation>{draft_role}{navigation_restrictions}</Annotations>"##,
+            r##"<Annotations Target="Service.EntityContainer/{set_name}"><Annotation Term="Org.OData.Capabilities.V1.UpdateRestrictions"><Record><PropertyValue Property="Updatable" Bool="{update}"/></Record></Annotation><Annotation Term="Org.OData.Capabilities.V1.DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="{delete}"/></Record></Annotation><Annotation Term="Org.OData.Capabilities.V1.InsertRestrictions"><Record Type="Capabilities.InsertRestrictionsType"><PropertyValue Property="Insertable" Bool="{create}"/><PropertyValue Property="NonInsertableProperties"><Collection>{generated_id}<PropertyPath>IsActiveEntity</PropertyPath><PropertyPath>HasActiveEntity</PropertyPath><PropertyPath>HasDraftEntity</PropertyPath></Collection></PropertyValue></Record></Annotation>{edit}{draft_role}{navigation_restrictions}</Annotations>"##,
             generated_id = generated_id,
-            navigation_restrictions = navigation_restrictions(ddic, entity),
+            navigation_restrictions = navigation_restrictions(ddic, entity, update),
         ),
         format!(
             r##"<Annotations Target="Service.{entity_name}/IsActiveEntity"><Annotation Term="Org.OData.Core.V1.Computed" Bool="true"/></Annotations>"##,
@@ -118,8 +133,8 @@ pub(crate) fn capability_annotations_for_entity(
 }
 
 /// Ohne explizite `NavigationRestrictions` bietet Fiori Elements in einer
-/// Object-Page-Tabelle kein Anlegen an.
-fn navigation_restrictions(ddic: &DataDictionary, entity: &EntitySpec) -> String {
+/// Object-Page-Tabelle kein Anlegen an. Untergeordnete Saetze aendert, wer den Satz aendern darf.
+fn navigation_restrictions(ddic: &DataDictionary, entity: &EntitySpec, update: bool) -> String {
     let restricted: String = ddic
         .owned_children(entity.name())
         .map(|relationship| {
@@ -128,12 +143,14 @@ fn navigation_restrictions(ddic: &DataDictionary, entity: &EntitySpec) -> String
                 .active_entity(relationship.many())
                 .is_some_and(|many| many.own_rows().is_some())
             {
-                ""
+                String::new()
             } else {
-                r#"<PropertyValue Property="DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="true"/></Record></PropertyValue>"#
+                format!(
+                    r#"<PropertyValue Property="DeleteRestrictions"><Record><PropertyValue Property="Deletable" Bool="{update}"/></Record></PropertyValue>"#
+                )
             };
             format!(
-                r##"<Record><PropertyValue Property="NavigationProperty" NavigationPropertyPath="{nav}"/><PropertyValue Property="InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="true"/></Record></PropertyValue>{deletable}</Record>"##,
+                r##"<Record><PropertyValue Property="NavigationProperty" NavigationPropertyPath="{nav}"/><PropertyValue Property="InsertRestrictions"><Record><PropertyValue Property="Insertable" Bool="{update}"/></Record></PropertyValue>{deletable}</Record>"##,
                 nav = relationship.one_property()
             )
         })

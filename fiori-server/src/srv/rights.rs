@@ -27,6 +27,17 @@ pub(crate) enum Rows {
     Where(Expr),
 }
 
+/// Aenderungen, die die Oberflaeche fuer eine Entitaet anbietet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Changes {
+    pub(crate) create: bool,
+    /// Felder sind eingabebereit, auch die eines neuen Satzes.
+    pub(crate) update: bool,
+    /// Vorhandene Saetze lassen sich bearbeiten.
+    pub(crate) edit: bool,
+    pub(crate) delete: bool,
+}
+
 /// Rechte fuer die laufende Anfrage. Ohne Rollen und fuer Administratoren schraenkt nichts ein.
 pub(crate) struct Rights {
     access: Option<Arc<Access>>,
@@ -297,6 +308,45 @@ impl Rights {
             .read_entity(&spec.setname(), key, &ODataQuery::new())
             .await
             .map_err(ODataError::from_store)
+    }
+
+    // -- Oberflaeche ----------------------------------------------------------
+
+    /// Hat der Benutzer das Recht fuer wenigstens einen denkbaren Satz? Danach richtet sich nur,
+    /// was die Oberflaeche anbietet.
+    pub(crate) fn offers(&self, spec: &EntitySpec, right: Right) -> bool {
+        self.scope(spec, right) != Scope::None
+    }
+
+    pub(crate) fn offered_changes(&self, spec: &EntitySpec) -> Changes {
+        let mut root = spec;
+        while let Some(parent) = self
+            .ddic
+            .owning_relationship(root.name())
+            .and_then(|relationship| self.ddic.active_entity(relationship.one()))
+        {
+            root = parent;
+        }
+        let create = self.offers(root, Right::Create);
+        let edit = self.offers(root, Right::Update);
+        // Einen neuen Satz fuellt aus, wer ihn anlegen darf, samt untergeordneten Saetzen.
+        let update = create || edit;
+        if root.name() == spec.name() {
+            let delete = self.offers(root, Right::Delete);
+            Changes {
+                create,
+                update,
+                edit,
+                delete,
+            }
+        } else {
+            Changes {
+                create: update,
+                update,
+                edit: update,
+                delete: update,
+            }
+        }
     }
 
     // -- Schreiben ------------------------------------------------------------

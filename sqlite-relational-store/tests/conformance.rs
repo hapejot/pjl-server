@@ -47,3 +47,4 @@ impl Harness for RelationalHarness {
 }
 
 data_store::conformance_tests!(RelationalHarness);
+data_store::conformance_tests!(RelationalHarness => transactions);

@@ -2,6 +2,7 @@ use std::ops::{Index, IndexMut};
 
 use crate::error::StoreError;
 use crate::key::{EntityKey, KeyValue};
+use crate::transaction::Transaction;
 use odata::apply::Grouping;
 use odata::query::ODataQuery;
 use serde::{Deserialize, Serialize};
@@ -471,6 +472,13 @@ pub trait DataStore: Send + Sync {
 
     // -- Persistence --
     async fn commit(&self);
+
+    /// Beginnt eine Transaktion ueber mehrere Aufrufe, siehe [`Transaction::scope`].
+    async fn begin(&self) -> Result<Transaction, StoreError> {
+        Err(StoreError::Unsupported(
+            "Transaktionen werden von diesem Store nicht unterstuetzt".into(),
+        ))
+    }
 
     // -- Batch-Schreiben (Default: Schleife ueber die Einzelmethoden) --
 

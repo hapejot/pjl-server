@@ -75,8 +75,11 @@ Eine Session ist eine gemeinsame Bearbeitungseinheit fuer das Dictionary:
 ein Save uebernimmt alle darin geaenderten Datensaetze, nicht nur den adressierten.
 Es gibt keine wiederaufnehmbaren, persistenten Drafts. Ohne Session-ID bleiben
 direkte CRUD-Aufrufe moeglich und werden wie bisher sofort gespeichert.
-Die Laufzeit aktiviert keine Sticky Sessions; atomare mehrteilige Changesets
-ohne Designer-Store werden explizit mit HTTP 501 abgelehnt.
+Die Laufzeit aktiviert keine Sticky Sessions. Mehrteilige Changesets laufen dort
+in einer Datenbanktransaktion (SQLite und Postgres): Schlaegt eine Teiloperation
+fehl, werden alle zurueckgenommen, auch Aenderungen aus Hooks und Skripten. Bei
+SQLite warten andere Anfragen so lange. Stores ohne Transaktionen (YAML,
+JSON-Dokumente) lehnen solche Changesets mit HTTP 501 ab.
 
 Die folgenden Abschnitte beschreiben das CAP-Referenzmodell fuer Draft-Entities;
 die relationalen pjl-Stores verwenden eine Tabelle mit zusammengesetztem Key

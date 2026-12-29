@@ -580,3 +580,52 @@ PjlEntity subclass: Link [
         assert!(!body.contains("stack"), "{body}");
     }
 }
+
+/// Das Skript schreibt aus einem eigenen Thread. Es muss an der Transaktion des Changesets
+/// teilnehmen, sonst wartet es ewig auf sie oder seine Aenderungen bleiben stehen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn scripts_take_part_in_a_changeset() {
+    let server = server(&[("Link", IMPORT)]).await;
+    let send = |last: &'static str| {
+        let create = r#"{"IsActiveEntity":true,"url":"https://example.org/?v=1"}"#;
+        let part = |target: &str, body: &str| {
+            format!(
+                "--c\r\nContent-Type: application/http\r\n\r\nPOST {target} HTTP/1.1\r\n\
+                 Content-Type: application/json\r\n\r\n{body}\r\n"
+            )
+        };
+        let body = format!(
+            "--b\r\nContent-Type: multipart/mixed; boundary=c\r\n\r\n{}{}--c--\r\n--b--\r\n",
+            part("LinkSet", create),
+            part(last, create),
+        );
+        let router = fiori_server::batch::router(srv::router(), server.state.clone())
+            .with_state(server.state.clone());
+        async move {
+            let request = axum::http::Request::post("/$batch")
+                .header("content-type", "multipart/mixed; boundary=b")
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let work = router.oneshot(request);
+            let response = tokio::time::timeout(std::time::Duration::from_secs(20), work)
+                .await
+                .expect("Skript wartet auf die Transaktion")
+                .unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        }
+    };
+
+    let text = send("UnknownSet").await;
+    assert!(text.contains("404 Not Found"), "{text}");
+    for set in ["LinkSet", "SiteSet", "LinkParameterSet"] {
+        assert!(server.all(set).await.is_empty(), "{set}");
+    }
+
+    let text = send("LinkSet").await;
+    assert_eq!(text.matches("201 Created").count(), 2, "{text}");
+    assert_eq!(server.all("SiteSet").await[0]["hits"], 2);
+    assert_eq!(server.all("LinkParameterSet").await.len(), 2);
+}

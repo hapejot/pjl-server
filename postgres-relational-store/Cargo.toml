@@ -10,7 +10,7 @@ relational-core = { version = "0.1.0", path = "../relational-core" }
 odata = { version = "0.1.0", path = "../odata" }
 tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-serde_json-1"] }
 deadpool-postgres = "0.14"
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "sync"] }
 serde_json = "1.0.151"
 tracing = "0.1.44"
 uuid = { version = "1.26.1", features = ["v4", "serde"] }

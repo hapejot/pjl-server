@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use data_store::{DraftDataStore, EntityKey, StoreError, key::KeyValue};
+use data_store::{DraftDataStore, EntityKey, StoreError, Transaction, key::KeyValue};
 use odata::query::{BinOp, Expr, ODataQuery};
 use serde_json::{Value, json};
 use smalltalk_hooks::ScriptStore;
@@ -21,7 +21,7 @@ tokio::task_local! {
     static DEPTH: usize;
 }
 
-/// Gilt fuer genau einen Skriptaufruf: Benutzer und Tiefe stammen aus der Task, die ihn
+/// Gilt fuer genau einen Skriptaufruf: Benutzer, Tiefe und Transaktion stammen aus der Task, die ihn
 /// startet, denn das Skript laeuft in einem eigenen Thread.
 pub(crate) struct StoreAccess {
     store: Arc<dyn DraftDataStore>,
@@ -30,6 +30,7 @@ pub(crate) struct StoreAccess {
     handle: Handle,
     user: Option<String>,
     depth: usize,
+    transaction: Option<Transaction>,
 }
 
 impl StoreAccess {
@@ -41,6 +42,7 @@ impl StoreAccess {
             handle: Handle::try_current().ok()?,
             user: CURRENT_USER.try_with(Clone::clone).ok().flatten(),
             depth: DEPTH.try_with(|depth| *depth).unwrap_or(0),
+            transaction: Transaction::current(),
         })
     }
 
@@ -51,6 +53,7 @@ impl StoreAccess {
             ));
         }
         let access = DEPTH.scope(self.depth + 1, access);
+        let access = Transaction::scope_optional(self.transaction.clone(), access);
         self.handle
             .block_on(CURRENT_USER.scope(self.user.clone(), access))
             .map_err(|error| match error {

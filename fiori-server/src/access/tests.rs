@@ -399,3 +399,47 @@ fn system_entities_are_no_import_targets() {
         ["admin", "sales", "clerk", "reader", "everyone"]
     );
 }
+
+/// Ein Changeset mit einem DELETE je Pfad, wie es Fiori beim Loeschen mehrerer Zeilen schickt.
+fn delete_changeset(set: &str, ids: &[String]) -> String {
+    let mut body = "--b\r\nContent-Type: multipart/mixed; boundary=c\r\n\r\n".to_string();
+    for (at, id) in ids.iter().enumerate() {
+        body += &format!(
+            "--c\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\
+             Content-ID: {at}.0\r\n\r\nDELETE {set}(ID={id},IsActiveEntity=true) HTTP/1.1\r\n\r\n\r\n"
+        );
+    }
+    body + "--c--\r\n--b--\r\n"
+}
+
+#[tokio::test]
+async fn many_records_are_deleted_in_one_changeset() {
+    let server = Server::new().await;
+    let mut ids = vec![];
+    for at in 0..76 {
+        let body = json!({"name": format!("Kontakt {at}")});
+        ids.push(server.create("AccountSet", body).await);
+    }
+    let count = || async {
+        let (_, list) = server
+            .send(BOSS, Method::GET, "/Service/AccountSet", json!({}))
+            .await;
+        list["value"].as_array().unwrap().len()
+    };
+
+    // Ein Fehler am Ende nimmt alle Loeschungen davor zurueck.
+    let mut failing = ids.clone();
+    failing.push(Uuid::nil().to_string());
+    let text = server
+        .batch(BOSS, delete_changeset("AccountSet", &failing))
+        .await;
+    assert!(text.contains("404 Not Found"), "{text}");
+    assert!(!text.contains("204 No Content"), "{text}");
+    assert_eq!(count().await, 76);
+
+    let text = server
+        .batch(BOSS, delete_changeset("AccountSet", &ids))
+        .await;
+    assert_eq!(text.matches("204 No Content").count(), 76, "{text}");
+    assert_eq!(count().await, 0);
+}

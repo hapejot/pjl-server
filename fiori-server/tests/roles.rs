@@ -368,3 +368,19 @@ async fn proxies_need_the_right_to_read_the_record() {
     let uri = format!("/proxy/Account/logo/{other}");
     assert_eq!(app.send("own", Method::GET, &uri, json!({})).await.0, 404);
 }
+
+/// Die mitgelieferten Rollen des CRM passen zu seinem Modell.
+#[test]
+fn roles_of_the_crm_are_valid() {
+    let model = include_str!("../../poc-crm/ddic.json");
+    let mut ddic: DataDictionary = serde_json::from_str(model).unwrap();
+    ddic.inject_json_import().unwrap();
+    ddic.inject_organization().unwrap();
+    ddic.inject_system_user();
+    ddic.apply_value_list_lookups().unwrap();
+    ddic.validate_roles(|_, _| false).unwrap();
+    let names: Vec<_> = ddic.roles().iter().map(|role| role.name.as_str()).collect();
+    assert_eq!(names, ["reader", "sales", "sales_manager", "importer"]);
+    // Neue Benutzer legt der Server selbst an, sie sollen nichts sehen.
+    assert!(ddic.roles().iter().all(|role| !role.default));
+}

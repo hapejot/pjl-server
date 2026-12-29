@@ -8,8 +8,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use crate::entity_spec::{
-    ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault, RowState,
-    ValueListFilter,
+    ActionCondition, ConstantFilter, DEFAULT_TITLE_FIELD, EntityUi, FacetSpec, FilterDefault,
+    RowState, ValueListFilter,
 };
 use crate::role::Role;
 use crate::value_list::{self, CODE_FIELD, LABEL_FIELD, SORT_FIELD, ValueList};
@@ -51,6 +51,17 @@ pub struct DataDictionary {
     /// Atome mit Festwertliste, die `apply_value_list_lookups` in Lookups umgewandelt hat.
     #[serde(skip)]
     converted_value_fields: Vec<ConvertedValueField>,
+}
+
+/// Aufgeloeste Bedingung einer Aktion (siehe [`DataDictionary::resolve_action_condition`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedCondition {
+    /// Spalte des Datensatzes, bei einer Festwertliste der Fremdschluessel.
+    pub column: String,
+    /// Beschriftung des Feldes.
+    pub label: String,
+    /// Erlaubte Werte der Spalte mit ihrer Bezeichnung.
+    pub values: Vec<(serde_json::Value, String)>,
 }
 
 /// Ein Atom mit Festwertliste, das im Speicher zu einem Lookup wurde.
@@ -1205,33 +1216,102 @@ impl DataDictionary {
         Ok(())
     }
 
-    /// Prueft die Bedingungen der Aktionen: eigenes Feld und Wert vom passenden Typ.
+    /// Prueft die Bedingungen der Aktionen. Setzt [`Self::apply_value_list_lookups`] voraus.
     pub fn validate_action_conditions(&self) -> Result<(), String> {
         for entity in &self.entities {
             for action in &entity.actions {
-                let Some(condition) = &action.available_if else {
-                    continue;
-                };
-                let matches = match entity.field_by_name(&condition.field) {
-                    Some(FieldSpec::Atom { edm_type, .. }) => match edm_type.as_str() {
-                        "Edm.Boolean" => condition.equals.is_boolean(),
-                        "Edm.String" => condition.equals.is_string(),
-                        _ => false,
-                    },
-                    _ => false,
-                };
-                if !matches {
-                    return Err(format!(
-                        "{}.{}: available_if braucht ein eigenes Feld vom Typ Edm.Boolean oder Edm.String und einen passenden Wert ('{}' = {})",
-                        entity.name(),
-                        action.name,
-                        condition.field,
-                        condition.equals
-                    ));
+                if let Some(condition) = &action.available_if {
+                    self.resolve_action_condition(entity, condition)
+                        .map_err(|e| format!("{}.{}: {e}", entity.name(), action.name))?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// Loest die Bedingung einer Aktion auf: Spalte und erlaubte Werte, wie sie im Datensatz
+    /// stehen. Bei einem Feld mit Festwertliste stehen in `ddic.json` die Codes, im Datensatz
+    /// der Verweis auf den Eintrag.
+    pub fn resolve_action_condition(
+        &self,
+        entity: &EntitySpec,
+        condition: &ActionCondition,
+    ) -> Result<ResolvedCondition, String> {
+        let name = &condition.field;
+        let values = match (&condition.equals, &condition.any_of) {
+            (Some(value), None) => std::slice::from_ref(value),
+            (None, Some(values)) if !values.is_empty() => values.as_slice(),
+            _ => return Err("available_if braucht entweder 'equals' oder 'in' mit Werten".into()),
+        };
+        let field = entity.field_by_name(name);
+        let list = match field {
+            Some(FieldSpec::Lookup { .. }) => self
+                .converted_value_fields
+                .iter()
+                .find(|c| c.entity == entity.name && c.field == *name)
+                .and_then(|c| self.value_lists.iter().find(|l| l.id == c.list_id)),
+            _ => None,
+        };
+        let usable = match field {
+            Some(FieldSpec::Atom { edm_type, .. }) => {
+                matches!(edm_type.as_str(), "Edm.Boolean" | "Edm.String")
+            }
+            _ => list.is_some(),
+        };
+        if !usable {
+            return Err(format!(
+                "available_if braucht ein eigenes Feld vom Typ Edm.Boolean oder Edm.String ('{name}')"
+            ));
+        }
+        let mut resolved = ResolvedCondition {
+            column: name.clone(),
+            label: field.map_or(name.as_str(), FieldSpec::label).to_string(),
+            values: Vec::new(),
+        };
+        if let Some(list) = list {
+            let suffix = if list.code_key { CODE_FK_SUFFIX } else { "_ID" };
+            resolved.column = format!("{name}{suffix}");
+        }
+        for value in values {
+            if value.is_null() {
+                resolved.values.push((value.clone(), "leer".into()));
+                continue;
+            }
+            let entry = match (field, list) {
+                (_, Some(list)) => {
+                    let entry = list
+                        .values
+                        .iter()
+                        .find(|v| value.as_str() == Some(v.code()))
+                        .ok_or_else(|| {
+                            let codes: Vec<&str> = list.values.iter().map(|v| v.code()).collect();
+                            format!(
+                                "available_if '{name}': {value} steht nicht in Festwertliste '{}', erlaubt: {}",
+                                list.name,
+                                codes.join(", ")
+                            )
+                        })?;
+                    let key = if list.code_key {
+                        entry.code.clone()
+                    } else {
+                        value_list::entry_id(&list.id, &entry.code).to_string()
+                    };
+                    Some((key.into(), entry.label.clone()))
+                }
+                (Some(FieldSpec::Atom { edm_type, .. }), None) => match edm_type.as_str() {
+                    "Edm.Boolean" => value
+                        .as_bool()
+                        .map(|flag| (value.clone(), if flag { "ja" } else { "nein" }.into())),
+                    "Edm.String" => value.as_str().map(|text| (value.clone(), text.into())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            resolved.values.push(entry.ok_or_else(|| {
+                format!("available_if '{name}': {value} passt nicht zum Typ des Feldes")
+            })?);
+        }
+        Ok(resolved)
     }
 
     /// Festwertlisten pruefen (siehe [`value_list::validate`]).

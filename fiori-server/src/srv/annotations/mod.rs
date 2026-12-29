@@ -16,7 +16,7 @@ pub use facets::{DEFAULT_FACET, GENERAL_FACET};
 pub(crate) use facets::{facet_target_path, facet_title, field_group, field_record};
 pub(crate) use facets::{object_page_sections, target_key_of};
 pub(crate) use list::{
-    data_field, line_item_annotations, list_column_widths, related_column_widths,
+    data_field, line_item_annotations, list_action_fields, list_column_widths, related_action_fields, related_column_widths,
 };
 pub(crate) use value_list::{
     annotations_for_atom_value_list, is_searchable_set, value_list_annotation,

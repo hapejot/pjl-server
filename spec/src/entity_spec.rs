@@ -731,14 +731,20 @@ pub struct EntityProxy {
     pub content_type: Option<String>,
 }
 
-/// Bedingung `<field> == <equals>` am Datensatz der Aktion.
+/// Bedingung am Datensatz der Aktion: das Feld hat den Wert `equals` oder einen aus `in`.
+/// Genau eine der beiden Angaben ist noetig
+/// (siehe [`DataDictionary::resolve_action_condition`](crate::DataDictionary::resolve_action_condition)).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionCondition {
-    /// Eigenes Feld vom Typ `Edm.Boolean` oder `Edm.String`.
+    /// Eigenes Feld vom Typ `Edm.Boolean` oder `Edm.String`, auch mit Festwertliste.
     pub field: String,
-    /// `true`, `false` oder ein Text, passend zum Typ des Feldes.
-    pub equals: serde_json::Value,
+    /// `true`, `false` oder ein Text, bei einer Festwertliste der Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<serde_json::Value>,
+    /// Mehrere erlaubte Werte wie bei `equals`; `null` steht fuer ein leeres Feld.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub any_of: Option<Vec<serde_json::Value>>,
 }
 
 /// Einstellungen fuer eine Object-Page-Facette, identifiziert ueber `facet`.

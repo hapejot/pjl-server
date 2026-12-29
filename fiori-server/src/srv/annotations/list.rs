@@ -229,6 +229,86 @@ pub(crate) fn related_column_widths(
     }
 }
 
+/// Schluessel einer Ansicht in der `controlConfiguration`.
+fn line_item_key(view: &ListView) -> String {
+    if view.is_default() {
+        "@com.sap.vocabularies.UI.v1.LineItem".to_string()
+    } else {
+        format!("@com.sap.vocabularies.UI.v1.LineItem#{}", view.name())
+    }
+}
+
+/// Felder, von denen die Buttons der Liste abhaengen (`available_if`), als `tableSettings` je
+/// Ansicht. Fiori Elements liest nur die Felder einer einfachen Bedingung selbst mit. Fehlt ein
+/// Feld in den Zeilen, bleiben die Buttons gesperrt.
+pub(crate) fn list_action_fields(
+    ddic: &DataDictionary,
+    entity: &str,
+) -> serde_json::Map<String, Value> {
+    let Some(x) = ddic.active_entity(entity) else {
+        return serde_json::Map::new();
+    };
+    view_action_fields(ddic, x, x.list_views())
+}
+
+/// Wie [`list_action_fields`] fuer alle Listen auf der Object Page von `owner`, Schluessel
+/// `<Navigation>/<Ansicht>`.
+pub(crate) fn related_action_fields(
+    ddic: &DataDictionary,
+    owner: &str,
+) -> serde_json::Map<String, Value> {
+    let mut out = serde_json::Map::new();
+    let Some(owner) = ddic.active_entity(owner) else {
+        return out;
+    };
+    for relation in ddic.relationships() {
+        let (Some(nav), Some(x)) = (
+            relation.one_field_opt(),
+            relation
+                .many_opt()
+                .and_then(|many| ddic.active_entity(many)),
+        ) else {
+            continue;
+        };
+        if relation.one_opt() != Some(owner.name()) {
+            continue;
+        }
+        let mut views = x.list_views().to_vec();
+        views.extend(related_view(ddic, owner, nav));
+        for (key, settings) in view_action_fields(ddic, x, &views) {
+            out.insert(format!("{nav}/{key}"), settings);
+        }
+    }
+    out
+}
+
+fn view_action_fields(
+    ddic: &DataDictionary,
+    x: &EntitySpec,
+    views: &[ListView],
+) -> serde_json::Map<String, Value> {
+    let fields: std::collections::BTreeSet<String> = x
+        .actions()
+        .iter()
+        .filter(|action| action.list)
+        .filter_map(|action| action.available_if.as_ref())
+        .filter_map(|condition| ddic.resolve_action_condition(x, condition).ok())
+        .map(|condition| condition.column)
+        .collect();
+    if fields.is_empty() {
+        return serde_json::Map::new();
+    }
+    // Die Standardtabelle gibt es auch ohne eigene Ansicht.
+    let default = ListView::with_columns(ListView::DEFAULT, Vec::new());
+    std::iter::once(&default)
+        .chain(views)
+        .map(|view| {
+            let settings = json!({ "tableSettings": { "additionalProperties": fields } });
+            (line_item_key(view), settings)
+        })
+        .collect()
+}
+
 fn view_widths(
     ddic: &DataDictionary,
     x: &EntitySpec,
@@ -249,12 +329,7 @@ fn view_widths(
         if columns.is_empty() {
             continue;
         }
-        let key = if view.is_default() {
-            "@com.sap.vocabularies.UI.v1.LineItem".to_string()
-        } else {
-            format!("@com.sap.vocabularies.UI.v1.LineItem#{}", view.name())
-        };
-        out.insert(key, json!({ "columns": columns }));
+        out.insert(line_item_key(view), json!({ "columns": columns }));
     }
     out
 }

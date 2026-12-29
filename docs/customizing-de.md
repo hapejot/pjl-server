@@ -502,13 +502,24 @@ fn action_starten(ctx) {
 `list` zeigt den Button in der Listentabelle, `header` auf der Object Page.
 
 Mit `available_if` gibt es die Aktion nur, wenn ein eigenes Feld (`Edm.Boolean` oder `Edm.String`)
-den angegebenen Wert hat. Die Object Page blendet den Button sonst aus, ein Aufruf der
-Schnittstelle endet mit Status 400:
+den Wert `equals` oder einen der Werte aus `in` hat. Genau eine der beiden Angaben ist nötig:
 
 ```json
 { "name": "convert", "label": "Konvertieren", "header": true,
   "available_if": { "field": "is_streamable", "equals": false } }
 ```
+
+```json
+{ "name": "start", "label": "Starten", "list": true, "header": true,
+  "available_if": { "field": "status", "in": ["open", "waiting", null] } }
+```
+
+* Bei einem Feld mit Festwertliste stehen hier die **Codes**. Ein unbekannter Code verhindert den Start.
+* `null` steht für ein leeres Feld. Ohne `null` gibt es die Aktion bei leerem Feld nicht.
+* Die Object Page blendet den Button sonst aus, die Liste sperrt ihn, solange kein passender Satz
+  ausgewählt ist.
+* Ein Aufruf der Schnittstelle endet mit Status 400 und einer Meldung wie „'Starten' geht nur, wenn
+  Status Offen, Wartet oder leer ist“. Der Server prüft das vor dem Skript.
 
 Der OData-Aufruf ist `POST /Service/<Entity>Set(<Schlüssel>)/Service.starten`
 mit leerem JSON-Objekt. `ctx.record` enthält den gelesenen Satz, `ctx.patch` die

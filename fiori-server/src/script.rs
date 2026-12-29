@@ -9,6 +9,7 @@ use odata::query::ODataQuery;
 use script_hooks::ScriptHooks;
 use serde_json::{Value, json};
 
+use crate::availability::Availability;
 use crate::extension::{
     ActionError, ActionHandler, BoundAction, Extension, HeaderButton, script_entity,
 };
@@ -316,7 +317,7 @@ impl ScriptExtension {
                     header: action.header.then(|| HeaderButton {
                         text: action.label.clone(),
                     }),
-                    available_if: action.available_if.as_ref().map(Into::into),
+                    available_if: Availability::of(ddic, &entity, &action)?,
                 });
             }
         }
@@ -359,7 +360,7 @@ impl ActionHandler for ScriptAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|e| ActionError::Failed(e.to_string()))?;
-        crate::extension::ensure_available(entity, &self.name, &record)?;
+        crate::availability::ensure_available(&ddic, entity, &self.name, &record)?;
         let patch = self
             .hooks
             .action(script_entity(&self.set), &self.name, record)

@@ -294,5 +294,8 @@ async fn unavailable_action_is_hidden_and_rejected() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = request(&state, Method::POST, &uri, json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("ist nur moeglich, wenn status"), "{body}");
+    assert!(
+        body.contains("geht nur, wenn Status planned ist"),
+        "{body}"
+    );
 }

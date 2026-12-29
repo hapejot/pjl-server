@@ -41,8 +41,8 @@ pub(crate) use annotations::{
     line_item_annotations, object_page_sections,
 };
 pub(crate) use annotations::{
-    capability_annotations_for_entity, code_list_annotations, list_column_widths,
-    related_column_widths, search_restrictions, target_key_of,
+    capability_annotations_for_entity, code_list_annotations, list_action_fields, list_column_widths,
+    related_action_fields, related_column_widths, search_restrictions, target_key_of,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

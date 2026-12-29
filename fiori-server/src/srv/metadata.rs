@@ -3,13 +3,12 @@ use axum::{
     http::{HeaderName, header},
     response::{IntoResponse, Response},
 };
-use serde_json::Value;
 
+use super::rights::Rights;
 use super::{
     Annotations, EntitySet, EntityType, ODataError, app_entity_names,
     capability_annotations_for_entity, code_list_annotations, search_restrictions, value_help,
 };
-use super::rights::Rights;
 use crate::AppState;
 use crate::access::Right;
 
@@ -193,21 +192,12 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
             a.name
         ));
         if let Some(avail) = &a.available_if {
-            match &avail.equals {
-                Value::Bool(b) => annotations.push(format!(
-                    r##"<Annotations Target="Service.{}(Service.{})"><Annotation Term="Core.OperationAvailable"><Eq><Path>in/{}</Path><Bool>{b}</Bool></Eq></Annotation></Annotations>"##,
-                    a.name,
-                    entity.name(),
-                    avail.property
-                )),
-                Value::String(t) => annotations.push(format!(
-                    r##"<Annotations Target="Service.{}(Service.{})"><Annotation Term="Core.OperationAvailable"><Eq><Path>in/{}</Path><String>{t}</String></Eq></Annotation></Annotations>"##,
-                    a.name,
-                    entity.name(),
-                    avail.property
-                )),
-                other => tracing::warn!("availability of {} unsupported: {other}", a.name),
-            }
+            annotations.push(format!(
+                r##"<Annotations Target="Service.{}(Service.{})"><Annotation Term="Core.OperationAvailable">{}</Annotation></Annotations>"##,
+                a.name,
+                entity.name(),
+                avail.available_xml("in/")
+            ));
         }
         // Die Eigenschaft der Verfuegbarkeitsbedingung muss vom Client angefordert
         // werden, sonst wertet Fiori Elements sie nicht aus. Ausgeblendetes DataField.
@@ -224,24 +214,12 @@ pub(crate) async fn metadata(State(state): State<AppState>) -> Response {
         if let Some(header) = a.header.as_ref().filter(|_| offered) {
             // Sichtbarkeit: ausgeblendet, solange die Bedingung nicht erfuellt ist
             // (`UI.Hidden` ist fuer Header-Buttons ausgewertet, `OperationAvailable` nicht).
-            let hidden = match &a.available_if {
-                Some(avail) => {
-                    let literal = match &avail.equals {
-                        Value::Bool(b) => format!("<Bool>{b}</Bool>"),
-                        Value::String(t) => format!("<String>{t}</String>"),
-                        _ => String::new(),
-                    };
-                    if literal.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            r##"<Annotation Term="UI.Hidden"><Ne><Path>{}</Path>{literal}</Ne></Annotation>"##,
-                            avail.property
-                        )
-                    }
-                }
-                None => String::new(),
-            };
+            let hidden = a.available_if.as_ref().map_or_else(String::new, |avail| {
+                format!(
+                    r##"<Annotation Term="UI.Hidden">{}</Annotation>"##,
+                    avail.hidden_xml()
+                )
+            });
             header_actions.entry(entity_name).or_default().push(format!(
                 r##"<Record Type="UI.DataFieldForAction"><PropertyValue Property="Action" String="Service.{}"/><PropertyValue Property="Label" String="{}"/>{hidden}</Record>"##,
                 a.name, quick_xml::escape::escape(&header.text)

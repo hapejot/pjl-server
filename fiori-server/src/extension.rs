@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use crate::AppState;
 pub use crate::access::routes::RouteAccess;
+pub use crate::availability::Availability;
 
 /// Angabe an einem Button aus [`Extension::list_actions`] oder
 /// [`Extension::object_page_content`]: Aktion der Entitaet, deren Recht er braucht. Ohne das
@@ -205,47 +206,9 @@ pub struct BoundAction {
     pub handler: Arc<dyn ActionHandler>,
     /// Button im Header der Object Page; `None` = nur per API aufrufbar.
     pub header: Option<HeaderButton>,
-    /// Verfuegbarkeit: die Aktion ist nur verfuegbar, wenn die Eigenschaft den Wert hat.
+    /// Verfuegbarkeit: die Aktion ist nur verfuegbar, wenn die Eigenschaft einen der Werte hat.
     /// Wird als `Core.OperationAvailable` am Action-Element deklariert.
     pub available_if: Option<Availability>,
-}
-
-/// `<property> == <equals>` an der gebundenen Instanz (`in/<property>` in CSDL).
-/// Unterstuetzt werden Boolean- und String-Werte.
-#[derive(Clone)]
-pub struct Availability {
-    pub property: String,
-    pub equals: Value,
-}
-
-impl From<&spec::ActionCondition> for Availability {
-    fn from(condition: &spec::ActionCondition) -> Self {
-        Self {
-            property: condition.field.clone(),
-            equals: condition.equals.clone(),
-        }
-    }
-}
-
-/// Lehnt eine Skript-Aktion ab, deren Bedingung der Datensatz nicht erfuellt. Die
-/// Oberflaeche blendet nur den Button aus, die Schnittstelle bleibt aufrufbar.
-pub(crate) fn ensure_available(
-    entity: &spec::EntitySpec,
-    action: &str,
-    record: &Value,
-) -> Result<(), ActionError> {
-    let Some(action) = entity.actions().iter().find(|a| a.name == action) else {
-        return Ok(());
-    };
-    match &action.available_if {
-        Some(condition) if record[&condition.field] != condition.equals => {
-            Err(ActionError::Failed(format!(
-                "'{}' ist nur moeglich, wenn {} = {} ist",
-                action.label, condition.field, condition.equals
-            )))
-        }
-        _ => Ok(()),
-    }
 }
 
 /// Aktion als Button im Object-Page-Header (`UI.Identification`, `DataFieldForAction`).

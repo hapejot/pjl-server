@@ -487,6 +487,12 @@ pub async fn app_manifest_handler(
           ]
         }));
 
+        let mut child_settings = json!({ "contextPath": format!("/{}/{}", main_set, nav) });
+        let child_controls = crate::srv::related_action_fields(&ddic, &child_entity);
+        if !child_controls.is_empty() {
+            child_settings["controlConfiguration"] = Value::Object(child_controls);
+        }
+
         targets.insert(
             child_object_target.clone(),
             json!({
@@ -495,9 +501,7 @@ pub async fn app_manifest_handler(
               "id": child_object_target,
               "name": "sap.fe.templates.ObjectPage",
               "options": {
-                "settings": {
-                  "contextPath": format!("/{}/{}", main_set, nav)
-                }
+                "settings": child_settings
               },
               "type": "Component"
             }),
@@ -547,6 +551,10 @@ pub async fn app_manifest_handler(
         }),
     );
 
+    merge_table_settings(
+        &mut object_controls,
+        crate::srv::related_action_fields(&ddic, &main_name),
+    );
     if !object_controls.is_empty() {
         targets[&object_target]["options"]["settings"]["controlConfiguration"] =
             Value::Object(object_controls);
@@ -704,6 +712,22 @@ pub(crate) fn list_views_settings(
     out
 }
 
+/// Ergaenzt die Tabellen in `config` um die `tableSettings` aus `extra`.
+fn merge_table_settings(
+    config: &mut serde_json::Map<String, Value>,
+    extra: serde_json::Map<String, Value>,
+) {
+    for (key, section) in extra {
+        let target = config.entry(key).or_insert_with(|| json!({}));
+        let Value::Object(settings) = &section["tableSettings"] else {
+            continue;
+        };
+        for (name, value) in settings {
+            target["tableSettings"][name] = value.clone();
+        }
+    }
+}
+
 /// Designer-Konfiguration plus Spalten und Buttons aus den Erweiterungen
 /// (`Extension::list_columns`, `Extension::list_actions`).
 fn list_control_configuration_with_extensions(
@@ -739,6 +763,12 @@ fn list_control_configuration_with_extensions(
             }
         }
     }
+    merge_table_settings(
+        config
+            .as_object_mut()
+            .expect("controlConfiguration ist ein Objekt"),
+        crate::srv::list_action_fields(&state.ddic(), entity),
+    );
     if let Some(columns) = crate::extension::list_columns(&state.extensions, entity) {
         let line_item = config
             .as_object_mut()

@@ -439,5 +439,97 @@ async fn unavailable_action_is_hidden_and_rejected() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let (status, body) = request(&state, Method::POST, &uri).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body.contains("ist nur moeglich, wenn status"), "{body}");
+    assert!(
+        body.contains("'Start' geht nur, wenn Status planned ist"),
+        "{body}"
+    );
+}
+
+/// Mehrere Werte einer Festwertliste: Metadaten und Pruefung verwenden die ID des Eintrags.
+#[tokio::test]
+async fn action_is_available_for_several_list_values() {
+    const LIST: &str = "1f057ed4-cc46-48f4-87ef-f005e060063b";
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("Order.st"),
+        "PjlEntity subclass: Order [ action_start: ctx [ self at: 'status' put: 'started' ] action_bad: ctx [ ^ctx ] ]",
+    )
+    .unwrap();
+    let mut model = serde_json::to_value(dictionary()).unwrap();
+    model["entities"][0]["actions"][0]["available_if"] =
+        json!({"field": "status", "in": ["planned", "waiting", null]});
+    model["entities"][0]["fields"][1]["Atom"]["value_list"] =
+        json!({"FieldValueList": {"list_id": LIST, "prefer_dialog": false}});
+    model["value_lists"] = json!([{"id": LIST, "name": "OrderStatus", "values": [
+        {"code": "planned", "label": "Geplant"}, {"code": "waiting", "label": "Wartet"},
+        {"code": "started", "label": "Begonnen"}]}]);
+    let mut ddic: DataDictionary = serde_json::from_value(model).unwrap();
+    ddic.apply_value_list_lookups().unwrap();
+    let extension = SmalltalkExtension::new(SmalltalkHooks::load(dir.path()).unwrap())
+        .with_actions(&ddic)
+        .unwrap();
+    let mut active = ddic.clone();
+    active.activate();
+    let schema = spec_schema::schema_from_ddic(&active).unwrap();
+    let store = Arc::new(
+        RelationalStore::open_in_memory(Arc::new(StaticSchema::new(schema)))
+            .await
+            .unwrap(),
+    );
+    let state = AppState::new(
+        store.clone(),
+        Arc::new(ServerConfig::defaults(ServerMode::Runtime)),
+        ddic,
+    )
+    .with_extensions(vec![Arc::new(extension)]);
+
+    let id = |code: &str| spec::value_list::entry_id(LIST, code).to_string();
+    let term =
+        |op: &str, path: &str, value: &str| format!("<{op}><Path>{path}</Path>{value}</{op}>");
+    let [planned, waiting] = ["planned", "waiting"].map(|c| format!("<String>{}</String>", id(c)));
+    let nested = |op: &str, join: &str, path: &str| {
+        format!(
+            "<{join}><{join}>{}{}</{join}>{}</{join}>",
+            term(op, path, &planned),
+            term(op, path, &waiting),
+            term(op, path, "<Null/>")
+        )
+    };
+    let (_, metadata) = request(&state, Method::GET, "/$metadata").await;
+    for expected in [
+        nested("Eq", "Or", "in/status_ID"),
+        nested("Ne", "And", "status_ID"),
+    ] {
+        assert!(metadata.contains(&expected), "{expected} fehlt: {metadata}");
+    }
+
+    for (value, allowed) in [
+        (json!(id("planned")), true),
+        (json!(id("waiting")), true),
+        (Value::Null, true),
+        (json!(id("started")), false),
+    ] {
+        let created = store
+            .create_entity(
+                "OrderSet",
+                &json!({"name": "A", "status_ID": value, "IsActiveEntity": true}),
+            )
+            .await
+            .unwrap();
+        let uri = format!(
+            "/OrderSet(ID={},IsActiveEntity=true)/Service.start",
+            created.id()
+        );
+        let (status, body) = request(&state, Method::POST, &uri).await;
+        if allowed {
+            assert_eq!(status, StatusCode::OK, "{value}: {body}");
+            assert!(body.contains(&id("started")), "{body}");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            assert!(
+                body.contains("'Start' geht nur, wenn Status Geplant, Wartet oder leer ist"),
+                "{body}"
+            );
+        }
+    }
 }

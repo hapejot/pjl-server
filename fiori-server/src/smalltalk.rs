@@ -10,6 +10,7 @@ use smalltalk_hooks::{SmalltalkError, SmalltalkHooks};
 use spec::data_dictionary::DataDictionary;
 use tracing::trace;
 
+use crate::availability::Availability;
 use crate::extension::{
     ActionError, ActionHandler, BoundAction, Extension, HeaderButton, script_entity,
 };
@@ -359,7 +360,7 @@ impl SmalltalkExtension {
                     header: action.header.then(|| HeaderButton {
                         text: action.label.clone(),
                     }),
-                    available_if: action.available_if.as_ref().map(Into::into),
+                    available_if: Availability::of(ddic, &entity, &action)?,
                 });
             }
         }
@@ -410,7 +411,7 @@ impl ActionHandler for SmalltalkAction {
             .await?;
         let record =
             serde_json::to_value(record).map_err(|error| ActionError::Failed(error.to_string()))?;
-        crate::extension::ensure_available(entity, &self.name, &record)?;
+        crate::availability::ensure_available(&ddic, entity, &self.name, &record)?;
         let access = StoreAccess::new(state.store.clone(), ddic.clone());
         let patch = run_script(access, || {
             self.hooks

@@ -11,6 +11,7 @@ use spec::entity_spec::DEFAULT_TITLE_FIELD;
 
 pub mod access;
 pub mod auth;
+pub mod availability;
 pub mod batch;
 pub mod config;
 pub mod ddic_diagram;

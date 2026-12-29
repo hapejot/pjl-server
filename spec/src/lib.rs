@@ -44,9 +44,10 @@ pub mod value_list;
 
 pub use app::{App, AppUi, ControllerExtension};
 pub use component::{ComponentKind, ComponentSpec, ComponentUse, TimeUnit};
-pub use data_dictionary::{DataDictionary, FacetSearchPlan, FieldPath};
+pub use data_dictionary::{DataDictionary, FacetSearchPlan, FieldPath, ResolvedCondition};
 pub use entity_spec::{
-    ActionCondition, AtomValueList, ConstantFilter, DisplayFormat, EntityProxy, EntitySpec,
+    ActionCondition, AtomValueList, ConstantFilter, DisplayFormat, EntityAction, EntityProxy,
+    EntitySpec,
     EntityUi, FacetCondition, FacetOperator, FacetSearch, FacetSectionSpec, FacetSpec, FieldSpec,
     FieldUi, FilterDefault, ID_SUFFIX, ListColumn, ListView, MeasureKind, Priority, RowState,
     TableFacetSpec, UiListColumn, UiListTemplate, UiSection, ValueListFilter,

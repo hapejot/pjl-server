@@ -752,3 +752,34 @@ fn related_lists_keep_assigned_views_and_the_only_column() {
         assert!(columns.contains("customer/company"), "{columns}");
     }
 }
+
+/// Die Tabellen fordern das Feld der Bedingung an, auch wenn es keine Spalte ist.
+#[test]
+fn tables_request_the_fields_of_action_conditions() {
+    let mut model = serde_json::to_value(related_ddic(
+        serde_json::json!(["number", "customer"]),
+        serde_json::json!([]),
+    ))
+    .unwrap();
+    model["entities"][0]["actions"] = serde_json::json!([
+        {"name": "pay", "label": "Bezahlen", "list": true,
+         "available_if": {"field": "number", "in": ["1", null]}},
+        {"name": "print", "label": "Drucken", "list": true}]);
+    let mut ddic: DataDictionary = serde_json::from_value(model).unwrap();
+    ddic.activate();
+
+    let line_item = "@com.sap.vocabularies.UI.v1.LineItem";
+    let settings = serde_json::json!({"tableSettings": {"additionalProperties": ["number"]}});
+    let list = list_action_fields(&ddic, "Invoice");
+    assert_eq!(list.len(), 2, "{list:?}");
+    assert_eq!(list[line_item], settings);
+    assert_eq!(list[&format!("{line_item}#full")], settings);
+
+    let related = related_action_fields(&ddic, "Customer");
+    assert_eq!(
+        related[&format!("_Invoices/{line_item}#_without_customer")],
+        settings
+    );
+    assert_eq!(related[&format!("_Invoices/{line_item}")], settings);
+    assert!(related_action_fields(&ddic, "Invoice").is_empty());
+}

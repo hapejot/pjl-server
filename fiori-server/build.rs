@@ -24,7 +24,7 @@ fn collect_files(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
 /// - `PATCH` ist die Anzahl der Git-Commits (`git rev-list --count HEAD`), wird
 ///   also bei jedem Commit automatisch hochgezaehlt.
 /// - Gibt es uncommittete Aenderungen, wird `-dirty` angehaengt.
-/// - Ohne Git (z. B. im Docker-Kontext, da `.git` ausgeschlossen ist) wird die
+/// - Ohne Git (z. B. beim Bauen aus einem Quellarchiv) wird die
 ///   Umgebungsvariable `PJL_BUILD_NUMBER` verwendet, sonst `0`.
 fn server_version(manifest: &Path) -> String {
     let base = fs::read_to_string(manifest.join("VERSION"))

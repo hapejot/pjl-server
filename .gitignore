@@ -1,4 +1,5 @@
 /target
+.env
 active-ddic.json
 Cargo.lock
 crm.zip

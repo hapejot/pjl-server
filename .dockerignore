@@ -1,4 +1,6 @@
 
 target
 **/target
-.git
+# .git bleibt im Kontext: fiori-server/build.rs ermittelt daraus die Versionsnummer.
+.env
+**/.env

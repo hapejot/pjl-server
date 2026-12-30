@@ -27,6 +27,7 @@ use tracing::*;
 use uuid::Uuid;
 
 use crate::catalog::SqliteCatalog;
+use crate::foreign_keys;
 use crate::value::{from_sqlite, to_sqlite};
 use relational_core::ddl::{
     self, quote, DRAFT_ADMIN_COLUMN, DRAFT_ADMIN_TABLE, DRAFT_MESSAGES_COLUMN,
@@ -73,18 +74,29 @@ macro_rules! sql_err {
 ///
 /// Die Planung kennt keine Verbindung; hier wird sie ausgefuehrt.
 async fn apply_schema(
-    conn: &Mutex<Connection>,
+    connection: &Mutex<Connection>,
     dialect: &dyn Dialect,
     schema: &Schema,
 ) -> Result<(), StoreError> {
-    let plan = ddl::migration_plan(&SqliteCatalog::new(conn), dialect, schema).await?;
-    let conn = conn.lock().expect("connection lock");
-    for statement in plan {
-        debug!("DDL: {statement}");
-        conn.execute_batch(&statement)
-            .map_err(|e| sql_err!(Conversion, e))?;
+    let plan = ddl::migration_plan(&SqliteCatalog::new(connection), dialect, schema).await?;
+    {
+        // Die Sperre darf das naechste `await` nicht erreichen.
+        let conn = connection.lock().expect("connection lock");
+        for statement in plan {
+            debug!("DDL: {statement}");
+            conn.execute_batch(&statement)
+                .map_err(|e| sql_err!(Conversion, e))?;
+        }
     }
-    Ok(())
+
+    // Fremdschluessel bestehender Tabellen an die Ownership des Schemas angleichen.
+    let changes = ddl::foreign_key_changes(&SqliteCatalog::new(connection), schema).await?;
+    foreign_keys::apply(
+        &connection.lock().expect("connection lock"),
+        schema,
+        &changes,
+    )
+    .map_err(|e| sql_err!(Conversion, e))
 }
 
 /// Liest die zuletzt angewandte Revision.

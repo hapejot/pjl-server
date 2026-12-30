@@ -19,7 +19,7 @@ use data_store::schema::{
 use data_store::StoreError;
 use tracing::info;
 
-use crate::catalog::Catalog;
+use crate::catalog::{Catalog, ExistingForeignKey};
 use crate::dialect::Dialect;
 
 /// Spalte mit den Draft-Verwaltungsdaten (FK auf [`DRAFT_ADMIN_TABLE`]).
@@ -162,17 +162,25 @@ pub fn create_table_sql(
     ))
 }
 
-/// Gleicht die Fremdschluessel bestehender Tabellen mit der Schema-Seite ab.
+/// Noetige Aenderungen an den Fremdschluesseln einer bestehenden Tabelle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignKeyChange {
+    pub table: String,
+    pub drop: Vec<ExistingForeignKey>,
+    pub add: Option<ForeignKeySpec>,
+}
+
+/// Vergleicht die Fremdschluessel bestehender Tabellen mit der Schema-Seite.
 ///
 /// Verwaltet werden die Spalten der to-one-Assoziationen. Ein Fremdschluessel
-/// auf einer solchen Spalte, den das Schema nicht (mehr) verlangt, wird
-/// entfernt; ein fehlender wird angelegt. Fremdschluessel auf anderen Spalten
-/// werden nicht angefasst. Nur fuer Backends, die Constraints aendern koennen.
-pub async fn foreign_key_plan(
+/// auf einer solchen Spalte, den das Schema nicht (mehr) verlangt, entfaellt;
+/// ein fehlender kommt hinzu. Fremdschluessel auf anderen Spalten werden nicht
+/// angefasst. Wie die Aenderung umgesetzt wird, entscheidet das Backend.
+pub async fn foreign_key_changes(
     catalog: &dyn Catalog,
     schema: &Schema,
-) -> Result<Vec<String>, StoreError> {
-    let mut plan = vec![];
+) -> Result<Vec<ForeignKeyChange>, StoreError> {
+    let mut changes = vec![];
     for set in schema.sets() {
         if !catalog.table_exists(&set.name).await? {
             continue;
@@ -182,11 +190,9 @@ pub async fn foreign_key_plan(
             .filter(|a| a.cardinality == data_store::Cardinality::ToOne)
             .map(|a| a.foreign_key.column().to_string())
             .collect();
-        let desired = desired_foreign_key(schema, set)?;
-        let existing = catalog.foreign_keys(&set.name).await?;
-
-        let mut has_desired = false;
-        for fk in &existing {
+        let mut add = desired_foreign_key(schema, set)?;
+        let mut drop = vec![];
+        for fk in catalog.foreign_keys(&set.name).await? {
             let touches_managed = fk
                 .columns
                 .iter()
@@ -194,36 +200,56 @@ pub async fn foreign_key_plan(
             if !touches_managed {
                 continue;
             }
-            let matches = desired
+            let matches = add
                 .as_ref()
                 .is_some_and(|d| d.columns == fk.columns && d.target_table == fk.target_table);
             if matches {
-                has_desired = true;
-                continue;
+                add = None;
+            } else {
+                drop.push(fk);
             }
+        }
+        if !drop.is_empty() || add.is_some() {
+            changes.push(ForeignKeyChange {
+                table: set.name.clone(),
+                drop,
+                add,
+            });
+        }
+    }
+    Ok(changes)
+}
+
+/// [`foreign_key_changes`] als `ALTER TABLE`-Anweisungen. Nur fuer Backends,
+/// die Constraints aendern koennen.
+pub async fn foreign_key_plan(
+    catalog: &dyn Catalog,
+    schema: &Schema,
+) -> Result<Vec<String>, StoreError> {
+    let mut plan = vec![];
+    for change in foreign_key_changes(catalog, schema).await? {
+        for fk in &change.drop {
             info!(
                 "Migration: Fremdschluessel {} auf {} entfaellt",
-                fk.name, set.name
+                fk.name, change.table
             );
             plan.push(format!(
                 "ALTER TABLE {} DROP CONSTRAINT {}",
-                quote(&set.name),
+                quote(&change.table),
                 quote(&fk.name)
             ));
         }
-        if let Some(d) = desired {
-            if !has_desired {
-                info!(
-                    "Migration: Fremdschluessel {} auf {} wird angelegt",
-                    d.name, set.name
-                );
-                plan.push(format!(
-                    "ALTER TABLE {} ADD CONSTRAINT {} {}",
-                    quote(&set.name),
-                    quote(&d.name),
-                    d.clause
-                ));
-            }
+        if let Some(d) = &change.add {
+            info!(
+                "Migration: Fremdschluessel {} auf {} wird angelegt",
+                d.name, change.table
+            );
+            plan.push(format!(
+                "ALTER TABLE {} ADD CONSTRAINT {} {}",
+                quote(&change.table),
+                quote(&d.name),
+                d.clause
+            ));
         }
     }
     Ok(plan)

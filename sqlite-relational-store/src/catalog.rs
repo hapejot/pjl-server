@@ -6,7 +6,7 @@
 //! hinweg festhalten. Gesperrt wird innerhalb der Methode und dort auch
 //! wieder freigegeben; zwischen Sperre und Rueckgabe liegt kein `await`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 use data_store::StoreError;
@@ -61,9 +61,41 @@ impl Catalog for SqliteCatalog<'_> {
         Ok(columns)
     }
 
-    /// SQLite kann Constraints nicht nachtraeglich aendern: kein Abgleich.
-    async fn foreign_keys(&self, _table: &str) -> Result<Vec<ExistingForeignKey>, StoreError> {
-        Ok(vec![])
+    /// SQLite kennt keine verlaesslichen Constraint-Namen. Als Name dient die
+    /// laufende Nummer aus `PRAGMA foreign_key_list`.
+    async fn foreign_keys(&self, table: &str) -> Result<Vec<ExistingForeignKey>, StoreError> {
+        let conn = self.conn.lock().expect("connection lock");
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA foreign_key_list({})", quote(table)))
+            .map_err(catalog_err)?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>("id")?,
+                    row.get::<_, String>("table")?,
+                    row.get::<_, String>("from")?,
+                ))
+            })
+            .map_err(catalog_err)?;
+        let mut keys: BTreeMap<i64, ExistingForeignKey> = BTreeMap::new();
+        for row in rows {
+            let (id, target_table, column) = row.map_err(catalog_err)?;
+            keys.entry(id)
+                .or_insert_with(|| ExistingForeignKey {
+                    name: id.to_string(),
+                    columns: vec![],
+                    target_table,
+                })
+                .columns
+                .push(column);
+        }
+        Ok(keys
+            .into_values()
+            .map(|mut key| {
+                key.columns.sort();
+                key
+            })
+            .collect())
     }
 }
 

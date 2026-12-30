@@ -27,8 +27,7 @@ pub trait Catalog: Sync {
     /// Namen der vorhandenen Spalten. Fuer eine unbekannte Tabelle leer.
     async fn existing_columns(&self, table: &str) -> Result<HashSet<String>, StoreError>;
 
-    /// Fremdschluessel der Tabelle. Backends ohne Constraint-Aenderung
-    /// (SQLite) liefern leer und bekommen dann keinen Abgleich.
+    /// Fremdschluessel der Tabelle.
     async fn foreign_keys(&self, table: &str) -> Result<Vec<ExistingForeignKey>, StoreError>;
 }
 

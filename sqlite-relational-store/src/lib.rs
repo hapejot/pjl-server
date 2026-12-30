@@ -17,6 +17,7 @@
 //!   liefert einen Fehler statt stiller Abweichung.
 
 pub mod catalog;
+mod foreign_keys;
 pub mod store;
 pub mod value;
 

@@ -6,6 +6,7 @@
 //! des `sqlite-relational-store`.
 
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
 use data_store::schema::{
@@ -13,7 +14,7 @@ use data_store::schema::{
 };
 use data_store::{
     json_to_param, param_to_json, DataRecord, DataStore, DraftDataStore, EntityKey, Navigation,
-    SqlParam, StoreError, WriteOp,
+    SqlParam, StoreError, StoreTransaction, Transaction, WriteOp,
 };
 use deadpool_postgres::GenericClient;
 use deadpool_postgres::{Object, Pool};
@@ -26,6 +27,7 @@ use relational_core::dialect::{Dialect, POSTGRES};
 use relational_core::sql::query::Translator;
 use relational_core::sql::{paging_clause, placeholders};
 use serde_json::{json, Map, Value};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio_postgres::types::ToSql;
 use tokio_postgres::NoTls;
 use tracing::{debug, trace};
@@ -59,44 +61,131 @@ fn pg(e: &tokio_postgres::Error) -> String {
     }
 }
 
-/// Eine Verbindung aus dem Pool.
+/// Verbindung fuer einen Zugriff.
 ///
 /// Anders als bei SQLite gibt es keinen Mutex auf einer einzelnen Verbindung:
 /// nebenlaeufige Anfragen bekommen jeweils eine eigene und laufen wirklich
-/// parallel.
-macro_rules! conn {
-    ($self:expr) => {
-        $crate::sqltrace::conn(&$self.pool)
-            .await
-            .map_err(|e| sql_err!(Conversion, e))?
-    };
+/// parallel. Nur innerhalb einer [`Transaction`] teilen sich alle Zugriffe deren
+/// Verbindung.
+enum Conn {
+    Pooled(Object),
+    InTransaction(OwnedMutexGuard<OpenConnection>),
 }
 
-/// Fuehrt `body` in einer Transaktion aus.
+impl Conn {
+    fn in_transaction(&self) -> bool {
+        matches!(self, Conn::InTransaction(_))
+    }
+}
+
+impl Deref for Conn {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match self {
+            Conn::Pooled(object) => object,
+            Conn::InTransaction(open) => open.0.as_ref().expect("offene Transaktion"),
+        }
+    }
+}
+
+impl DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut Object {
+        match self {
+            Conn::Pooled(object) => object,
+            Conn::InTransaction(open) => open.0.as_mut().expect("offene Transaktion"),
+        }
+    }
+}
+
+/// Verbindung mit offener Transaktion, `None` nach deren Ende.
+struct OpenConnection(Option<Object>);
+
+impl Drop for OpenConnection {
+    /// Ohne Commit oder Rollback, z. B. nach einem Verbindungsabbruch des Clients, darf
+    /// die Verbindung nicht in den Pool zurueck. Mit ihrem Ende verwirft Postgres alles.
+    fn drop(&mut self) {
+        if let Some(object) = self.0.take() {
+            drop(Object::take(object));
+        }
+    }
+}
+
+struct PostgresTransaction {
+    store: Arc<()>,
+    connection: Arc<AsyncMutex<OpenConnection>>,
+}
+
+#[async_trait::async_trait]
+impl StoreTransaction for PostgresTransaction {
+    async fn commit(&self) -> Result<(), StoreError> {
+        let mut open = self.connection.lock().await;
+        let object = open.0.as_ref().ok_or(StoreError::InvalidState)?;
+        // Nach einem SQL-Fehler macht Postgres aus COMMIT stillschweigend ein ROLLBACK.
+        // Das vorangestellte SELECT scheitert dann und meldet es.
+        sqltrace::batch_execute(object, "SELECT 1; COMMIT")
+            .await
+            .map_err(|e| sql_err!(Conversion, pg(&e)))?;
+        open.0 = None;
+        Ok(())
+    }
+
+    async fn rollback(&self) {
+        let mut open = self.connection.lock().await;
+        if let Some(object) = &open.0 {
+            // Bei einem Fehler schliesst `OpenConnection` die Verbindung.
+            if sqltrace::batch_execute(object, "ROLLBACK").await.is_ok() {
+                open.0 = None;
+            }
+        }
+    }
+}
+
+/// Fuehrt `body` in einer Transaktion auf einer bereits geholten Verbindung aus.
 ///
 /// Anders als bei SQLite, wo ein Mutex die Zugriffe ohnehin serialisiert,
 /// laufen hier echte Nebenlaeufer gegen dieselbe Datenbank. Ein abgebrochener
 /// Schreibvorgang darf keinen halben Zustand hinterlassen: scheitert `body`,
-/// wird die Transaktion beim Verlassen des Blocks verworfen.
-/// Fuehrt `body` in einer Transaktion auf einer bereits geholten Verbindung aus.
+/// wird die Transaktion beim Verlassen des Blocks verworfen. Innerhalb einer
+/// umgebenden [`Transaction`] uebernimmt das ein Savepoint.
 macro_rules! in_transaction_on {
     ($conn:expr, |$tx:ident| $body:block) => {{
-        let $tx = $crate::sqltrace::begin(&mut *$conn)
-            .await
-            .map_err(|e| sql_err!(Conversion, pg(&e)))?;
-        let result = async { $body }.await?;
-        $crate::sqltrace::commit($tx)
-            .await
-            .map_err(|e| sql_err!(Conversion, pg(&e)))?;
-        result
+        let conn: &mut Conn = $conn;
+        if conn.in_transaction() {
+            let $tx: &Object = &*conn;
+            sqltrace::batch_execute($tx, "SAVEPOINT store_op")
+                .await
+                .map_err(|e| sql_err!(Conversion, pg(&e)))?;
+            let result = async { $body }.await;
+            let end = match &result {
+                Ok(_) => "RELEASE SAVEPOINT store_op",
+                Err(_) => "ROLLBACK TO SAVEPOINT store_op; RELEASE SAVEPOINT store_op",
+            };
+            let ended = sqltrace::batch_execute($tx, end)
+                .await
+                .map_err(|e| sql_err!(Conversion, pg(&e)));
+            let result = result?;
+            ended?;
+            result
+        } else {
+            let own = sqltrace::begin(&mut **conn)
+                .await
+                .map_err(|e| sql_err!(Conversion, pg(&e)))?;
+            let $tx = &own;
+            let result = async { $body }.await?;
+            sqltrace::commit(own)
+                .await
+                .map_err(|e| sql_err!(Conversion, pg(&e)))?;
+            result
+        }
     }};
 }
 
-/// Fuehrt `body` in einer Transaktion auf einer Verbindung aus dem Pool aus.
+/// Fuehrt `body` in einer Transaktion auf einer eigenen Verbindung aus.
 macro_rules! in_transaction {
     ($self:expr, |$tx:ident| $body:block) => {{
-        let mut connection = conn!($self);
-        in_transaction_on!(connection, |$tx| $body)
+        let mut connection = $self.connection().await?;
+        in_transaction_on!(&mut connection, |$tx| $body)
     }};
 }
 
@@ -111,6 +200,8 @@ fn as_refs<'a>(params: &'a [PgParam<'a>]) -> Vec<&'a (dyn ToSql + Sync)> {
 
 pub struct PostgresStore {
     pool: Pool,
+    /// Kennung, an der Transaktionen ihren Store erkennen.
+    id: Arc<()>,
     schema_source: Arc<dyn SchemaSource>,
     schema: Mutex<Arc<Schema>>,
 }
@@ -153,6 +244,7 @@ impl PostgresStore {
         }
         Ok(Self {
             pool,
+            id: Arc::default(),
             schema_source,
             schema: Mutex::new(schema),
         })
@@ -161,8 +253,8 @@ impl PostgresStore {
     /// Uebernimmt einen neuen Schemastand und migriert die Datenbank.
     pub async fn refresh_schema(&self) -> Result<bool, StoreError> {
         let revision = self.schema_source.revision();
-        let mut client = conn!(self);
-        if applied_revision(&client).await == Some(revision.0) {
+        let mut client = self.connection().await?;
+        if applied_revision(&*client).await == Some(revision.0) {
             return Ok(false);
         }
         let schema = self
@@ -170,16 +262,32 @@ impl PostgresStore {
             .schema()
             .map_err(|e| StoreError::Metadata(e.to_string()))?;
         apply_schema(&mut client, &POSTGRES, &schema).await?;
-        set_applied_revision(&client, &POSTGRES, revision.0).await?;
+        set_applied_revision(&*client, &POSTGRES, revision.0).await?;
         *self.schema.lock().expect("schema lock") = schema;
         Ok(true)
     }
 
     /// Spalten, die in der Datenbank stehen, aber nicht mehr im Schema.
     pub async fn pending_destructive_changes(&self) -> Result<Vec<String>, StoreError> {
-        let client = conn!(self);
+        let client = self.connection().await?;
         let schema = self.schema();
-        ddl::pending_destructive_changes(&PostgresCatalog::new(&client), &POSTGRES, &schema).await
+        ddl::pending_destructive_changes(&PostgresCatalog::new(&*client), &POSTGRES, &schema).await
+    }
+
+    async fn connection(&self) -> Result<Conn, StoreError> {
+        if let Some(transaction) = Transaction::current_as::<PostgresTransaction>() {
+            if Arc::ptr_eq(&transaction.store, &self.id) {
+                let open = transaction.connection.clone().lock_owned().await;
+                if open.0.is_none() {
+                    return Err(StoreError::InvalidState);
+                }
+                return Ok(Conn::InTransaction(open));
+            }
+        }
+        sqltrace::conn(&self.pool)
+            .await
+            .map(Conn::Pooled)
+            .map_err(|e| sql_err!(Conversion, e))
     }
 
     /// Der SQL-Dialekt dieses Stores.
@@ -205,12 +313,12 @@ impl PostgresStore {
             return 0;
         };
         let set = schema.set(set_name).expect("geprueft");
-        let Ok(client) = sqltrace::conn(&self.pool).await else {
+        let Ok(client) = self.connection().await else {
             return 0;
         };
         let result = if set.draft_enabled {
             sqltrace::query_one(
-                &client,
+                &*client,
                 &format!(
                     "SELECT COUNT(*) FROM {} WHERE {} = $1",
                     quote(set_name),
@@ -221,7 +329,7 @@ impl PostgresStore {
             .await
         } else if is_active {
             sqltrace::query_one(
-                &client,
+                &*client,
                 &format!("SELECT COUNT(*) FROM {}", quote(set_name)),
                 &[],
             )
@@ -234,11 +342,11 @@ impl PostgresStore {
 
     /// Anzahl der Draft-Verwaltungssaetze. Diagnose- und Testhilfe.
     pub async fn count_draft_admin(&self) -> usize {
-        let Ok(client) = sqltrace::conn(&self.pool).await else {
+        let Ok(client) = self.connection().await else {
             return 0;
         };
         sqltrace::query_one(
-            &client,
+            &*client,
             &format!("SELECT COUNT(*) FROM {}", quote(DRAFT_ADMIN_TABLE)),
             &[],
         )
@@ -927,7 +1035,7 @@ async fn set_applied_revision(
 impl PostgresStore {
     async fn create_on(
         &self,
-        conn: &mut Object,
+        conn: &mut Conn,
         set_name: &str,
         data: &Value,
     ) -> Result<DataRecord, StoreError> {
@@ -971,7 +1079,7 @@ impl PostgresStore {
                     data_store::key::KeyValue::parse(&parent_id),
                     record.is_active_entity(),
                 );
-                let parent_record = self.load_one(&tx, parent_set, &parent_key).await?;
+                let parent_record = self.load_one(tx, parent_set, &parent_key).await?;
 
                 match (record.is_active_entity(), parent_record.draft_admin_data()) {
                     (true, None) => {}
@@ -983,7 +1091,7 @@ impl PostgresStore {
                 record.create_draft();
             }
 
-            self.write_record(&tx, set, &record).await?;
+            self.write_record(tx, set, &record).await?;
             Ok::<_, StoreError>(())
         });
         Ok(record)
@@ -991,7 +1099,7 @@ impl PostgresStore {
 
     async fn patch_on(
         &self,
-        conn: &mut Object,
+        conn: &mut Conn,
         set_name: &str,
         key: &EntityKey,
         patch: &Value,
@@ -1008,9 +1116,9 @@ impl PostgresStore {
         // Lesen, Zusammenfuehren und Schreiben sind ein Vorgang - sonst
         // ueberschreibt der spaetere Patch die Aenderung des frueheren.
         let record = in_transaction_on!(conn, |tx| {
-            let mut record = self.load_one(&tx, set, key).await?;
+            let mut record = self.load_one(tx, set, key).await?;
             record.merge(patch);
-            self.write_record(&tx, set, &record).await?;
+            self.write_record(tx, set, &record).await?;
             Ok::<_, StoreError>(record)
         });
         Ok(record)
@@ -1018,7 +1126,7 @@ impl PostgresStore {
 
     async fn delete_on(
         &self,
-        conn: &mut Object,
+        conn: &mut Conn,
         set_name: &str,
         key: &EntityKey,
     ) -> Result<(), StoreError> {
@@ -1027,9 +1135,9 @@ impl PostgresStore {
         // Ein Draft verwirft immer auch seinen aktiven Zwilling; beide
         // Loeschungen gelten gemeinsam oder gar nicht.
         in_transaction_on!(conn, |tx| {
-            self.delete_row(&tx, set, key).await?;
+            self.delete_row(tx, set, key).await?;
             if !key.is_active_entity {
-                self.delete_row(&tx, set, &key.sibling()).await?;
+                self.delete_row(tx, set, &key.sibling()).await?;
             }
             Ok::<_, StoreError>(())
         });
@@ -1096,10 +1204,10 @@ impl DataStore for PostgresStore {
         }
         let sql = sql.build()?;
 
-        let client = conn!(self);
+        let client = self.connection().await?;
         let mut records = self
             .query_records(
-                &client,
+                &*client,
                 set,
                 sql.text,
                 sql.params,
@@ -1108,7 +1216,7 @@ impl DataStore for PostgresStore {
             )
             .await?;
 
-        self.expand_rows(&client, set, &mut records, query, false)
+        self.expand_rows(&*client, set, &mut records, query, false)
             .await?;
         for record in records.iter_mut() {
             for c in helper_cols.iter() {
@@ -1134,9 +1242,9 @@ impl DataStore for PostgresStore {
         }
         let sql = sql.build_aggregate(grouping, query)?;
 
-        let client = conn!(self);
+        let client = self.connection().await?;
         let bound = bind(&sql.params);
-        let rows = sqltrace::query(&client, &sql.text, &as_refs(&bound))
+        let rows = sqltrace::query(&*client, &sql.text, &as_refs(&bound))
             .await
             .map_err(|e| sql_err!(Metadata, format!("{} in {}", pg(&e), sql.text)))?;
         rows.iter()
@@ -1167,11 +1275,11 @@ impl DataStore for PostgresStore {
         let Ok(sql) = sql.build_count() else {
             return 0;
         };
-        let Ok(client) = sqltrace::conn(&self.pool).await else {
+        let Ok(client) = self.connection().await else {
             return 0;
         };
         let bound = bind(&sql.params);
-        sqltrace::query_one(&client, &sql.text, &as_refs(&bound))
+        sqltrace::query_one(&*client, &sql.text, &as_refs(&bound))
             .await
             .map(|r| r.get::<_, i64>(0) as usize)
             .unwrap_or(0)
@@ -1186,9 +1294,9 @@ impl DataStore for PostgresStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         data_store::query::validate_select(set, query)?;
-        let client = conn!(self);
-        let mut rows = [self.load_one(&client, set, key).await?];
-        self.expand_rows(&client, set, &mut rows, query, true)
+        let client = self.connection().await?;
+        let mut rows = [self.load_one(&*client, set, key).await?];
+        self.expand_rows(&*client, set, &mut rows, query, true)
             .await?;
         let [row] = rows;
         Ok(row)
@@ -1202,7 +1310,7 @@ impl DataStore for PostgresStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         in_transaction!(self, |tx| {
-            self.delete_row(&tx, set, key).await?;
+            self.delete_row(tx, set, key).await?;
             Ok::<_, StoreError>(())
         });
         Ok(())
@@ -1216,8 +1324,8 @@ impl DataStore for PostgresStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         set.require_drafts()?;
-        let client = conn!(self);
-        self.load_one(&client, set, &key.sibling()).await
+        let client = self.connection().await?;
+        self.load_one(&*client, set, &key.sibling()).await
     }
 
     async fn get_property(
@@ -1233,7 +1341,7 @@ impl DataStore for PostgresStore {
     }
 
     async fn create_entity(&self, set_name: &str, data: &Value) -> Result<DataRecord, StoreError> {
-        let mut conn = conn!(self);
+        let mut conn = self.connection().await?;
         self.create_on(&mut conn, set_name, data).await
     }
 
@@ -1243,13 +1351,13 @@ impl DataStore for PostgresStore {
         key: &EntityKey,
         patch: &Value,
     ) -> Result<Value, StoreError> {
-        let mut conn = conn!(self);
+        let mut conn = self.connection().await?;
         self.patch_on(&mut conn, set_name, key, patch).await?;
         Ok(patch.clone())
     }
 
     async fn delete_entity(&self, set_name: &str, key: &EntityKey) -> Result<(), StoreError> {
-        let mut conn = conn!(self);
+        let mut conn = self.connection().await?;
         self.delete_on(&mut conn, set_name, key).await
     }
 
@@ -1260,7 +1368,7 @@ impl DataStore for PostgresStore {
         set_name: &str,
         ops: Vec<WriteOp>,
     ) -> Vec<Result<Option<DataRecord>, StoreError>> {
-        let mut conn = match sqltrace::conn(&self.pool).await {
+        let mut conn = match self.connection().await {
             Ok(conn) => conn,
             Err(e) => {
                 let msg = e.to_string();
@@ -1289,6 +1397,23 @@ impl DataStore for PostgresStore {
     }
 
     async fn commit(&self) {}
+
+    async fn begin(&self) -> Result<Transaction, StoreError> {
+        let Conn::Pooled(object) = self.connection().await? else {
+            return Err(StoreError::Unsupported(
+                "verschachtelte Transaktionen".into(),
+            ));
+        };
+        // Vor dem BEGIN einpacken: Bricht der Aufruf ab, wird die Verbindung geschlossen.
+        let open = OpenConnection(Some(object));
+        sqltrace::batch_execute(open.0.as_ref().expect("gerade gesetzt"), "BEGIN")
+            .await
+            .map_err(|e| sql_err!(Conversion, pg(&e)))?;
+        Ok(Transaction::new(Arc::new(PostgresTransaction {
+            store: self.id.clone(),
+            connection: Arc::new(AsyncMutex::new(open)),
+        })))
+    }
 }
 
 #[async_trait::async_trait]
@@ -1306,7 +1431,7 @@ impl DraftDataStore for PostgresStore {
 
         // Der ganze Teilbaum geht gemeinsam in den Draft.
         let record = in_transaction!(self, |tx| {
-            let mut record = self.load_one(&tx, set, key).await?;
+            let mut record = self.load_one(tx, set, key).await?;
 
             // Kinder duerfen nur mit dem Parent in den Draft.
             if let Some(parent) = set.composition_parent() {
@@ -1320,7 +1445,7 @@ impl DraftDataStore for PostgresStore {
                     .ok_or_else(|| StoreError::PropertyNotFound(format!("{set_name}.{fk}")))?;
                 if self
                     .load_one(
-                        &tx,
+                        tx,
                         parent_set,
                         &EntityKey::new(data_store::key::KeyValue::parse(&parent_id), false),
                     )
@@ -1332,12 +1457,12 @@ impl DraftDataStore for PostgresStore {
             }
 
             record.edit();
-            self.write_record(&tx, set, &record).await?;
-            for (child_set, child_key) in self.child_keys(&tx, set, key).await? {
+            self.write_record(tx, set, &record).await?;
+            for (child_set, child_key) in self.child_keys(tx, set, key).await? {
                 let child = schema
                     .set(&child_set)
                     .map_err(|e| StoreError::Metadata(e.to_string()))?;
-                self.draft_edit_tree(&tx, child, &child_key).await?;
+                self.draft_edit_tree(tx, child, &child_key).await?;
             }
             Ok::<_, StoreError>(record)
         });
@@ -1357,7 +1482,7 @@ impl DraftDataStore for PostgresStore {
         // geschehen. Scheitert ein Kind, darf der Parent nicht aktiv
         // zurueckbleiben.
         Ok(in_transaction!(self, |tx| {
-            self.draft_activate_tree(&tx, set_name, key).await
+            self.draft_activate_tree(tx, set_name, key).await
         }))
     }
 
@@ -1365,7 +1490,7 @@ impl DraftDataStore for PostgresStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         set.require_drafts()?;
-        let client = conn!(self);
-        Ok(json!(self.load_one(&client, set, key).await?))
+        let client = self.connection().await?;
+        Ok(json!(self.load_one(&*client, set, key).await?))
     }
 }

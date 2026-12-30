@@ -6,6 +6,7 @@ pub mod nav;
 pub mod query;
 pub mod schema;
 pub mod sql_value;
+pub mod transaction;
 
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
@@ -24,6 +25,7 @@ pub use schema::{
     Schema, SchemaError, SchemaRevision, SchemaSource, StaticSchema,
 };
 pub use sql_value::{json_to_param, json_to_param_loose, param_to_json, SqlParam};
+pub use transaction::{StoreTransaction, Transaction};
 
 #[async_trait::async_trait]
 pub trait DraftDataStore: DataStore {

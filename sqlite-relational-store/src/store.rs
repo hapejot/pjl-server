@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use data_store::schema::{
 };
 use data_store::{
     json_to_param, param_to_json, DataRecord, DataStore, DraftDataStore, EntityKey, Navigation,
-    SqlParam, StoreError,
+    SqlParam, StoreError, StoreTransaction, Transaction,
 };
 use odata::apply::Grouping;
 use odata::query::{Expr, ODataQuery};
@@ -21,6 +22,7 @@ use rusqlite::types::ValueRef;
 use rusqlite::{params_from_iter, Connection};
 use serde_json::{json, Map, Value};
 use std::backtrace::Backtrace;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tracing::*;
 use uuid::Uuid;
 
@@ -43,10 +45,10 @@ use relational_core::sql::{paging_clause, placeholders};
 macro_rules! in_transaction {
     ($self:expr, |$conn:ident| $body:block) => {{
         debug!("begin transaction");
-        let guard = $self.conn.lock().expect("connection lock");
-        let $conn = guard
-            .unchecked_transaction()
-            .map_err(|e| sql_err!(Conversion, e))?;
+        let _gate = $self.gate().await;
+        let mut guard = $self.conn.lock().expect("connection lock");
+        // Ohne umgebende Transaktion wirkt der Savepoint selbst als Transaktion.
+        let $conn = guard.savepoint().map_err(|e| sql_err!(Conversion, e))?;
         debug!("transaction: process body");
         let result = (|| $body)()?;
         $conn.commit().map_err(|e| sql_err!(Conversion, e))?;
@@ -132,8 +134,54 @@ fn register_case_functions(conn: &Connection) -> rusqlite::Result<()> {
     register(conn, "upper", str::to_uppercase)
 }
 
+/// Offene Transaktion auf der einzigen Verbindung. Die Sperre faellt erst nach dem
+/// Commit oder Rollback, also mit dem Ende dieses Werts.
+struct SqliteTransaction {
+    conn: Arc<Mutex<Connection>>,
+    open: AtomicBool,
+    _gate: OwnedMutexGuard<()>,
+}
+
+impl SqliteTransaction {
+    fn undo(&self) {
+        if self.open.swap(false, Ordering::SeqCst) {
+            // Auch nach einem Panic: Die Verbindung darf nicht in der Transaktion bleiben.
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            if let Err(error) = conn.execute_batch("ROLLBACK") {
+                error!("rollback failed: {error}");
+            }
+        }
+    }
+}
+
+impl Drop for SqliteTransaction {
+    fn drop(&mut self) {
+        self.undo();
+    }
+}
+
+#[async_trait::async_trait]
+impl StoreTransaction for SqliteTransaction {
+    async fn commit(&self) -> Result<(), StoreError> {
+        self.conn
+            .lock()
+            .expect("connection lock")
+            .execute_batch("COMMIT")
+            .map_err(|e| sql_err!(Conversion, e))?;
+        self.open.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn rollback(&self) {
+        self.undo();
+    }
+}
+
 pub struct RelationalStore {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
+    /// Es gibt nur eine Verbindung. Eine [`Transaction`] haelt die Sperre bis zum Ende,
+    /// damit fremde Zugriffe weder hineingeraten noch ihren Zwischenstand sehen.
+    gate: Arc<AsyncMutex<()>>,
     schema_source: Arc<dyn SchemaSource>,
     schema: Mutex<Arc<Schema>>,
     path: Option<PathBuf>,
@@ -182,7 +230,7 @@ impl RelationalStore {
         let schema = schema_source
             .schema()
             .map_err(|e| StoreError::Metadata(e.to_string()))?;
-        let conn = Mutex::new(conn);
+        let conn = Arc::new(Mutex::new(conn));
         apply_schema(&conn, &SQLITE, &schema).await?;
         set_applied_revision(
             &conn.lock().expect("connection lock"),
@@ -192,6 +240,7 @@ impl RelationalStore {
 
         Ok(Self {
             conn,
+            gate: Arc::default(),
             schema_source,
             schema: Mutex::new(schema),
             path,
@@ -200,6 +249,7 @@ impl RelationalStore {
 
     /// Uebernimmt einen neuen Schemastand und migriert die Datenbank.
     pub async fn refresh_schema(&self) -> Result<bool, StoreError> {
+        let _gate = self.gate().await;
         let revision = self.schema_source.revision();
         if applied_revision(&self.conn.lock().expect("connection lock")) == Some(revision.0) {
             return Ok(false);
@@ -222,6 +272,17 @@ impl RelationalStore {
     pub async fn pending_destructive_changes(&self) -> Result<Vec<String>, StoreError> {
         ddl::pending_destructive_changes(&SqliteCatalog::new(&self.conn), &SQLITE, &self.schema())
             .await
+    }
+
+    /// Wartet auf das Ende einer fremden Transaktion. `None` innerhalb der eigenen.
+    async fn gate(&self) -> Option<OwnedMutexGuard<()>> {
+        let own = Transaction::current_as::<SqliteTransaction>()
+            .is_some_and(|transaction| Arc::ptr_eq(&transaction.conn, &self.conn));
+        if own {
+            None
+        } else {
+            Some(self.gate.clone().lock_owned().await)
+        }
     }
 
     /// Der SQL-Dialekt dieses Stores.
@@ -959,6 +1020,8 @@ impl RelationalStore {
             .conn
             .lock()
             .map_err(|_| anyhow::anyhow!("store lock poisoned"))?;
+        // Sonst landete der Zwischenstand einer offenen Transaktion in der Datei.
+        anyhow::ensure!(conn.is_autocommit(), "transaction in progress");
         // Alte Temp-Datei aus einem abgebrochenen Lauf entfernen.
         let _ = fs::remove_file(&tmp);
         {
@@ -1031,6 +1094,7 @@ impl DataStore for RelationalStore {
         let sql = sql.build()?;
         debug!("build returns: {}", &sql.text);
 
+        let _gate = self.gate().await;
         let conn = self.conn.lock().expect("connection lock");
         let mut records = self.query_records(
             &conn,
@@ -1067,6 +1131,7 @@ impl DataStore for RelationalStore {
         let sql = sql.build_aggregate(grouping, query)?;
         debug!("aggregate: {}", sql.text);
 
+        let _gate = self.gate().await;
         let conn = self.conn.lock().expect("connection lock");
         let mut stmt = conn.prepare(&sql.text).map_err(|e| sql_err!(Metadata, e))?;
         let mut rows = stmt
@@ -1101,6 +1166,7 @@ impl DataStore for RelationalStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         data_store::query::validate_select(set, query)?;
+        let _gate = self.gate().await;
         let conn = self.conn.lock().expect("connection lock");
         let mut rows = [self.load_one(&conn, set, key)?];
         self.expand_rows(&conn, set, &mut rows, query, true)?;
@@ -1229,6 +1295,7 @@ impl DataStore for RelationalStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         set.require_drafts()?;
+        let _gate = self.gate().await;
         let conn = self.conn.lock().expect("connection lock");
         self.load_one(&conn, set, &key.sibling())
     }
@@ -1246,6 +1313,23 @@ impl DataStore for RelationalStore {
     }
 
     async fn commit(&self) {}
+
+    async fn begin(&self) -> Result<Transaction, StoreError> {
+        let gate = self
+            .gate()
+            .await
+            .ok_or_else(|| StoreError::Unsupported("verschachtelte Transaktionen".into()))?;
+        self.conn
+            .lock()
+            .expect("connection lock")
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| sql_err!(Conversion, e))?;
+        Ok(Transaction::new(Arc::new(SqliteTransaction {
+            conn: self.conn.clone(),
+            open: AtomicBool::new(true),
+            _gate: gate,
+        })))
+    }
 }
 
 #[async_trait::async_trait]
@@ -1323,6 +1407,7 @@ impl DraftDataStore for RelationalStore {
         let schema = self.entity_set(set_name)?;
         let set = schema.set(set_name).expect("geprueft");
         set.require_drafts()?;
+        let _gate = self.gate().await;
         let conn = self.conn.lock().expect("connection lock");
         Ok(json!(self.load_one(&conn, set, key)?))
     }

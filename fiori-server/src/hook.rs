@@ -5,7 +5,8 @@ use thiserror::Error;
 use tracing::debug;
 
 use data_store::{
-    DataRecord, DataStore, DraftDataStore, EntityKey, Navigation, ReadHooks, StoreError, WriteOp,
+    DataRecord, DataStore, DraftDataStore, EntityKey, Navigation, ReadHooks, StoreError,
+    Transaction, WriteOp,
 };
 use odata::apply::Grouping;
 use odata::query::ODataQuery;
@@ -681,6 +682,10 @@ impl DataStore for Extender {
 
     async fn commit(&self) {
         self.inner.commit().await;
+    }
+
+    async fn begin(&self) -> Result<Transaction, StoreError> {
+        self.inner.begin().await
     }
 
     fn navigation(&mut self, single: bool) -> &mut Navigation {

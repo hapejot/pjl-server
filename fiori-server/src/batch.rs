@@ -6,6 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use data_store::{StoreError, Transaction};
 use std::collections::{HashMap, HashSet};
 use tower::ServiceExt;
 
@@ -188,6 +189,34 @@ fn resolve_reference(
     Ok(())
 }
 
+/// Beginnt die Transaktion eines Changesets.
+async fn begin(state: &AppState) -> Result<Transaction, Response> {
+    state.store.begin().await.map_err(|e| {
+        let status = match e {
+            StoreError::Unsupported(_) => StatusCode::NOT_IMPLEMENTED,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        sticky::error(status, e.to_string())
+    })
+}
+
+/// Fuehrt ein Changeset ganz oder gar nicht aus.
+async fn in_transaction(
+    transaction: Transaction,
+    changes: impl Future<Output = Vec<Response>>,
+) -> Result<Vec<Response>, Response> {
+    let responses = transaction.scope(changes).await;
+    if responses.iter().all(|r| r.status().is_success()) {
+        transaction
+            .commit()
+            .await
+            .map_err(|e| sticky::error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    } else {
+        transaction.rollback().await;
+    }
+    Ok(responses)
+}
+
 async fn handle_batch(
     router: Router,
     state: &AppState,
@@ -220,12 +249,6 @@ async fn handle_batch(
             let changes = parts(content_type, part.bytes).await?;
             if changes.is_empty() {
                 return Err(bad_request("An empty changeset is not allowed"));
-            }
-            if state.sticky.is_none() && changes.len() > 1 {
-                return Err(sticky::error(
-                    StatusCode::NOT_IMPLEMENTED,
-                    "Atomic multi-operation changesets currently require the designer store",
-                ));
             }
             let ids: Vec<_> = changes
                 .iter()
@@ -280,6 +303,8 @@ async fn handle_batch(
             };
             let result = if let Some(sessions) = &state.sticky {
                 sessions.changeset(execute).await
+            } else if ids.len() > 1 {
+                in_transaction(begin(state).await?, execute()).await
             } else {
                 Ok(execute().await)
             };

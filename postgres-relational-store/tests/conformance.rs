@@ -125,3 +125,30 @@ impl Drop for PostgresHarness {
 }
 
 data_store::conformance_tests!(PostgresHarness);
+data_store::conformance_tests!(PostgresHarness => transactions);
+
+/// Ein SQL-Fehler ausserhalb eines Savepoints macht die Transaktion unbrauchbar. Postgres
+/// beantwortet COMMIT dann mit einem stillen ROLLBACK; der Store muss das melden.
+#[tokio::test]
+async fn commit_reports_an_aborted_transaction() {
+    use data_store::conformance::{active, seed, ORDERS};
+    use data_store::DataStore;
+
+    let h = PostgresHarness::create().await;
+    seed(&h).await;
+    let mut query = odata::query::ODataQuery::new();
+    query.filter = Some(odata::query::Expr::BinaryOp {
+        op: odata::query::BinOp::Eq,
+        left: Box::new(odata::query::Expr::Identifier("Amount".into())),
+        right: Box::new(odata::query::Expr::String("keine Zahl".into())),
+    });
+    let transaction = h.store.begin().await.unwrap();
+    transaction
+        .scope(async {
+            h.store.delete_entity(ORDERS, &active(1)).await.unwrap();
+            assert!(h.store.get_collection(ORDERS, &query).await.is_err());
+        })
+        .await;
+    assert!(transaction.commit().await.is_err());
+    assert_eq!(h.store.count_state(ORDERS, true).await, 2);
+}

@@ -1079,3 +1079,69 @@ pub async fn aggregates(store: &dyn DraftDataStore) {
         assert!(result.is_err(), "{apply}: {result:?}");
     }
 }
+
+/// Transaktion ueber mehrere Aufrufe auf den relationalen Stores: ganz oder gar nicht,
+/// und Aussenstehende sehen keinen Zwischenstand.
+pub async fn transactions<H: Harness>() {
+    let h = H::create().await;
+    seed(&h).await;
+    let s = h.store().await;
+    let missing = active(999);
+    let read = ODataQuery::new();
+
+    let transaction = s.begin().await.unwrap();
+    transaction
+        .scope(async {
+            s.delete_entity(ORDERS, &active(1)).await.unwrap();
+            assert!(s.read_entity(ORDERS, &active(1), &read).await.is_err());
+            assert!(s.begin().await.is_err(), "verschachtelt");
+        })
+        .await;
+    transaction.rollback().await;
+    assert_counts(&h, ORDERS, 2, 0).await;
+    assert_counts(&h, ITEMS, 3, 0).await;
+
+    // Abgebrochene Anfrage: weder Commit noch Rollback.
+    let transaction = s.begin().await.unwrap();
+    transaction
+        .scope(async { s.delete_entity(ORDERS, &active(1)).await.unwrap() })
+        .await;
+    drop(transaction);
+    s.read_entity(ORDERS, &active(1), &read).await.unwrap();
+
+    // Ein gescheiterter Aufruf nimmt nur seine eigenen Aenderungen zurueck.
+    let transaction = s.begin().await.unwrap();
+    transaction
+        .scope(async {
+            s.delete_entity(ORDERS, &active(1)).await.unwrap();
+            let orphan =
+                json!({"ID": uuid(30), "IsActiveEntity": true, "Order_ID": missing.id.to_string()});
+            assert!(s.create_entity(ITEMS, &orphan).await.is_err());
+            // Scheitert erst in der Datenbank, am Fremdschluessel.
+            let bad = json!({"Order_ID": missing.id.to_string()});
+            assert!(s.patch_entity(ITEMS, &active(12), &bad).await.is_err());
+            s.patch_entity(ORDERS, &active(2), &json!({"Amount": 7}))
+                .await
+                .unwrap();
+        })
+        .await;
+    let commit = async {
+        tokio::task::yield_now().await;
+        transaction.commit().await.unwrap();
+    };
+    // Der Leser laeuft zuerst: Er wartet auf den Commit oder sieht den alten Stand.
+    let (seen, ()) = tokio::join!(s.get_collection(ORDERS, &read), commit);
+    let seen = seen.unwrap();
+    let amount = seen
+        .iter()
+        .find(|order| order.key() == active(2))
+        .and_then(|order| order.get("Amount"));
+    match seen.len() {
+        1 => assert_eq!(amount, Some(json!(7))),
+        _ => assert_eq!(amount, Some(json!(480))),
+    }
+    assert_counts(&h, ORDERS, 1, 0).await;
+    assert_counts(&h, ITEMS, 1, 0).await;
+    let order = s.read_entity(ORDERS, &active(2), &read).await.unwrap();
+    assert_eq!(order.get("Amount"), Some(json!(7)));
+}
